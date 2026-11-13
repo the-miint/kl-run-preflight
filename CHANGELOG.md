@@ -15,6 +15,20 @@ until the first release is tagged.
 
 ### Added
 
+- **`get_project_identities` lists the run's projects keyed by
+  `project_idx`**: each `ProjectIdentity` carries the project's
+  `project_idx`, `project_name`, and `identifiers` (a `ProjectIdentifiers`).
+  Its scope is every primary and per-sample project in the run, the same as
+  `get_run_projects`, and a project with no identifier set is returned rather
+  than refused.
+
+- **`set_input_samples_do_not_use_by_identifier` flags input samples by any
+  identifier**: given an identifier kind (`biosample_accession`,
+  `biosample_export_entity_id`, or `matrix_tube_id`) and a value, it sets or
+  clears `do_not_use` on every input sample carrying that value and returns
+  their `input_sample_idx` values. Identifiers are not unique, so one call can
+  affect several input samples; a value matching none raises `ValueError`.
+
 - **Identity values must be clean** (schema patch `004`): a CHECK on each
   identity column of `project` and `input_sample` rejects a value that is
   empty or has surrounding whitespace or invisible characters (every Unicode
@@ -261,6 +275,16 @@ until the first release is tagged.
   values — while asserting `contains_replicates` in four spellings.
 
 ### Changed
+
+- **`set_input_sample_identifier` can be keyed by `input_sample_idx`**: the
+  caller supplies exactly one of `sample_name` (matched through the effective
+  sample name, as before) or the new `input_sample_idx`, and neither or both
+  raises `ValueError`. Existing calls passing `sample_name=` are unaffected.
+
+- **Breaking: `set_input_sample_do_not_use` affects exactly one input
+  sample**: it takes only `input_sample_idx` (positionally or by keyword) and
+  no longer accepts `biosample_accession=`. To flag every input sample sharing
+  an identifier, use `set_input_samples_do_not_use_by_identifier`.
 
 - **Breaking: the sample-info readers return identifiers grouped per
   entity.** `PlatformSampleInfo` from `get_illumina_sample_info`,

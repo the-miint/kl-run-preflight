@@ -29,7 +29,7 @@ from .constants import (
     DB_COL_SAMPLE_NAME,
     DB_COL_SMRT_CELL_WELL_SAMPLE_ID,
     InputSampleIdentifierKind,
-    InputSampleLookupKey,
+    InputSampleIdentifierLookupKey,
     PacbioSampleLookupKey,
     PlatformSpecificSampleKind,
     ProjectIdentifierKind,
@@ -43,6 +43,7 @@ from .constants import (
 )
 from .db import (
     get_single_run_idx,
+    lookup_input_sample_by_idx,
     lookup_input_samples_by_name,
     lookup_project_by_key,
     sample_kind_names,
@@ -241,43 +242,65 @@ def set_input_sample_identifier(
     identifier_kind: InputSampleIdentifierKind,
     value: str | None,
     *,
-    sample_name: str,
+    sample_name: str | None = None,
+    input_sample_idx: int | None = None,
     reason: str | None = None,
 ) -> None:
-    """Set one identifier column on the input_sample matching sample_name.
+    """Set one identifier column on the input_sample matching the given key.
 
+    Exactly one of *sample_name* or *input_sample_idx* must be supplied.
     *sample_name* may be an input-sample name or a per-replicate alias; all
     aliases of one biological sample resolve to the same input_sample and
     so share its identifiers. *value* may be None to clear.
 
     Raises:
         ValueError: If *identifier_kind* is not an input_sample identifier,
-            if *sample_name* or *value* is empty or whitespace-only, if no
-            input_sample matches *sample_name*, or if multiple distinct
-            input_samples match (ambiguous).
+            if zero or two keys are supplied, if *sample_name* or *value* is
+            empty or whitespace-only, if no input_sample matches the supplied
+            key, or if multiple distinct input_samples match *sample_name*
+            (ambiguous).
         TypeError: If *sample_name*, *value*, or *reason* is not a str.
         sqlite3.IntegrityError: If clearing *value* would leave the
             input_sample with no identifier.
     """
-    # Strip the lookup key, value, and reason, rejecting any that is blank
-    sample_name = _require_nonempty(sample_name, "sample_name")
+    # Require exactly one supplied key
+    key_col, key_value = _require_exactly_one_key(
+        (
+            (DB_COL_SAMPLE_NAME, sample_name),
+            (DB_COL_INPUT_SAMPLE_IDX, input_sample_idx),
+        ),
+        InputSampleIdentifierLookupKey,
+        "input_sample identifier lookup key",
+    )
+
+    # Strip the key (if a name), value, and reason, rejecting any that is blank
+    if key_col == DB_COL_SAMPLE_NAME:
+        key_value = _require_nonempty(key_value, key_col)
     reason = _require_nonempty_or_none(reason, "reason")
     value = _require_nonempty_or_none(value, "value")
+    no_match_msg = f"No input_sample matches {key_col} {key_value!r}"
 
-    # Resolve effective Sample_Name to a unique input_sample
+    # Resolve the key to a unique input_sample and capture the prior value
     cur = conn.cursor()
-    matches = lookup_input_samples_by_name(cur, sample_name, identifier_kind)
-    input_sample_idx, old_value = _require_unique_match(
-        matches,
-        f"No input_sample matches Sample_Name {sample_name!r}",
-        f"Sample_Name {sample_name!r} is ambiguous; resolves to "
-        f"{len(matches)} distinct input_samples",
-    )
+    if key_col == DB_COL_SAMPLE_NAME:
+        matches = lookup_input_samples_by_name(cur, key_value, identifier_kind)
+        match = _require_unique_match(
+            matches,
+            no_match_msg,
+            f"{key_col} {key_value!r} is ambiguous; resolves to "
+            f"{len(matches)} distinct input_samples",
+        )
+    else:
+        match = lookup_input_sample_by_idx(cur, key_value, identifier_kind)
+        if match is None:
+            raise ValueError(no_match_msg)
+    target_idx, old_value = match
+
     _apply_single_row_update(
         conn,
         TABLE_INPUT_SAMPLE,
         DB_COL_INPUT_SAMPLE_IDX,
-        input_sample_idx,
+        target_idx,
         identifier_kind,
         old_value,
         value,
@@ -597,44 +620,28 @@ def _set_do_not_use(
     _apply_row_updates(conn, specs)
 
 
-def set_input_sample_do_not_use(
+def _set_input_sample_do_not_use_matching(
     conn: sqlite3.Connection,
-    *,
-    input_sample_idx: int | None = None,
-    biosample_accession: str | None = None,
-    value: bool = True,
-    reason: str | None = None,
-) -> None:
-    """Set do_not_use on the input_sample(s) identified by one key.
+    key_col: str,
+    key_value: object,
+    value: bool,
+    reason: str | None,
+) -> list[int]:
+    """Set do_not_use on every input_sample where *key_col* = *key_value*.
 
-    Exactly one of *input_sample_idx* or *biosample_accession* must be
-    supplied; a *biosample_accession* matching several input_samples sets
-    every match. *value* True (the default) excludes the sample and all
-    its preps from default fetches regardless of any per-prep override
-    (the flag is a hard floor); False clears the flag.
+    *key_col* is interpolated into the SQL, so the caller must have checked
+    it against a closed set. *value* True flags, False clears. Returns the
+    affected input_sample_idx values in ascending order.
 
     Raises:
-        ValueError: If *value* is neither True nor False, if zero or two
-            keys are supplied, if *biosample_accession* or *reason* is
+        ValueError: If *value* is neither True nor False, if *reason* is
             empty or whitespace-only, or if no input_sample matches.
-        TypeError: If *biosample_accession* or *reason* is not a str.
+        TypeError: If *reason* is not a str.
     """
     if value is not True and value is not False:
         raise ValueError(
             f"value must be True (flag) or False (clear); {value!r} is not supported"
         )
-
-    # Require exactly one supplied key, then resolve it to (column, value)
-    key_col, key_value = _require_exactly_one_key(
-        (
-            (DB_COL_INPUT_SAMPLE_IDX, input_sample_idx),
-            (DB_COL_BIOSAMPLE_ACCESSION, biosample_accession),
-        ),
-        InputSampleLookupKey,
-        "input_sample lookup key",
-    )
-    if key_col == DB_COL_BIOSAMPLE_ACCESSION:
-        key_value = _require_nonempty(key_value, key_col)
     reason = _require_nonempty_or_none(reason, "reason")
 
     # Resolve the key to one or more input_sample rows and update each
@@ -647,6 +654,64 @@ def set_input_sample_do_not_use(
     _set_do_not_use(
         conn, TABLE_INPUT_SAMPLE, DB_COL_INPUT_SAMPLE_IDX, rows, value, reason
     )
+    affected_idxs = sorted(pk_value for pk_value, _ in rows)
+    return affected_idxs
+
+
+def set_input_sample_do_not_use(
+    conn: sqlite3.Connection,
+    input_sample_idx: int,
+    *,
+    value: bool = True,
+    reason: str | None = None,
+) -> None:
+    """Set do_not_use on the one input_sample with *input_sample_idx*.
+
+    *value* True (the default) excludes the sample and all its preps from
+    default fetches regardless of any per-prep override (the flag is a hard
+    floor); False clears the flag.
+
+    Raises:
+        ValueError: If *value* is neither True nor False, if *reason* is
+            empty or whitespace-only, or if no input_sample matches.
+        TypeError: If *reason* is not a str.
+    """
+    _set_input_sample_do_not_use_matching(
+        conn, DB_COL_INPUT_SAMPLE_IDX, input_sample_idx, value, reason
+    )
+
+
+def set_input_samples_do_not_use_by_identifier(
+    conn: sqlite3.Connection,
+    identifier_kind: InputSampleIdentifierKind,
+    identifier_value: str,
+    *,
+    value: bool = True,
+    reason: str | None = None,
+) -> list[int]:
+    """Set do_not_use on every input_sample whose *identifier_kind* is *identifier_value*.
+
+    Input-sample identifiers are not unique (one biosample can appear as
+    several input_samples), so a single call can flag or clear MULTIPLE
+    input_samples; use set_input_sample_do_not_use to affect exactly one.
+    *value* behaves as there. Returns the affected input_sample_idx values in
+    ascending order.
+
+    Raises:
+        ValueError: If *identifier_kind* is not an input_sample identifier,
+            if *value* is neither True nor False, if *identifier_value* or
+            *reason* is empty or whitespace-only, or if no input_sample matches.
+        TypeError: If *identifier_value* or *reason* is not a str.
+    """
+    # identifier_kind is interpolated into SQL, so it must be a known column
+    require_literal_member(
+        identifier_kind, InputSampleIdentifierKind, "input_sample identifier"
+    )
+    identifier_value = _require_nonempty(identifier_value, "identifier_value")
+    affected_idxs = _set_input_sample_do_not_use_matching(
+        conn, identifier_kind, identifier_value, value, reason
+    )
+    return affected_idxs
 
 
 def set_prepped_sample_do_not_use(

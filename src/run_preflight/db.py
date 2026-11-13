@@ -233,6 +233,43 @@ def get_single_run_idx(conn: sqlite3.Connection) -> int:
     return run_idxs[0]
 
 
+def _fetch_run_projects(
+    conn: sqlite3.Connection,
+    run_idx: int,
+) -> list[tuple[int, str, str | None, str | None, str | None]]:
+    """Return each project in *run_idx* with its name and external IDs.
+
+    Each row is (project_idx, project_name, external_project_id,
+    bioproject_accession, study_export_entity_id). Both the primary plate
+    project and any per-sample (secondary) project are in scope, sorted by
+    project_name.
+    """
+    # Primary projects: reachable via input_plate.primary_project_idx.
+    # Secondary projects: reachable via input_sample.project_idx.
+    cur = conn.execute(
+        """
+        SELECT DISTINCT p.project_idx, p.project_name, p.external_project_id,
+               p.bioproject_accession, p.study_export_entity_id
+        FROM project p
+        JOIN input_plate ip ON ip.primary_project_idx = p.project_idx
+        JOIN input_sample ins ON ins.input_plate_idx = ip.input_plate_idx
+        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.run_idx = ?
+        UNION
+        SELECT DISTINCT p.project_idx, p.project_name, p.external_project_id,
+               p.bioproject_accession, p.study_export_entity_id
+        FROM project p
+        JOIN input_sample ins ON ins.project_idx = p.project_idx
+        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.run_idx = ?
+        ORDER BY project_name
+        """,
+        (run_idx, run_idx),
+    )
+    project_rows = cur.fetchall()
+    return project_rows
+
+
 def get_run_projects(
     conn: sqlite3.Connection,
     run_idx: int,
@@ -243,27 +280,9 @@ def get_run_projects(
     project are in scope, sorted by project_name. external_project_id
     is None for a reachable project that has none set.
     """
-    # Primary projects: reachable via input_plate.primary_project_idx.
-    # Secondary projects: reachable via input_sample.project_idx.
-    cur = conn.execute(
-        """
-        SELECT DISTINCT p.project_name, p.external_project_id
-        FROM project p
-        JOIN input_plate ip ON ip.primary_project_idx = p.project_idx
-        JOIN input_sample ins ON ins.input_plate_idx = ip.input_plate_idx
-        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
-        WHERE cs.run_idx = ?
-        UNION
-        SELECT DISTINCT p.project_name, p.external_project_id
-        FROM project p
-        JOIN input_sample ins ON ins.project_idx = p.project_idx
-        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
-        WHERE cs.run_idx = ?
-        ORDER BY project_name
-        """,
-        (run_idx, run_idx),
-    )
-    return cur.fetchall()
+    project_rows = _fetch_run_projects(conn, run_idx)
+    run_projects = [(name, external_id) for _, name, external_id, *_ in project_rows]
+    return run_projects
 
 
 class PreflightDataFacts(NamedTuple):
@@ -602,6 +621,27 @@ def lookup_input_samples_by_name(
     return matches
 
 
+def lookup_input_sample_by_idx(
+    cur, input_sample_idx: int, identifier_kind: InputSampleIdentifierKind
+) -> tuple[int, str | None] | None:
+    """Return (input_sample_idx, <identifier_kind>) for one input_sample, or None.
+
+    Raises:
+        ValueError: If *identifier_kind* is not an input_sample identifier.
+    """
+    # identifier_kind is interpolated into SQL, so it must be a known column
+    require_literal_member(
+        identifier_kind, InputSampleIdentifierKind, "input_sample identifier"
+    )
+    cur.execute(
+        f"SELECT input_sample_idx, {identifier_kind} "
+        "FROM input_sample WHERE input_sample_idx = ?",
+        (input_sample_idx,),
+    )
+    match = cur.fetchone()
+    return match
+
+
 def _do_not_use_filter(include_do_not_use: bool, alias: str = "") -> str:
     """Return an ``AND <alias>do_not_use = 0`` SQL clause, or ``""``.
 
@@ -847,6 +887,34 @@ class ProjectIdentifiers(NamedTuple):
     bioproject_accession: str | None
     ena_study_accession: str | None
     study_export_entity_id: str | None
+
+
+class ProjectIdentity(NamedTuple):
+    """One project's idx, name, and external identifiers."""
+
+    project_idx: int
+    project_name: str
+    identifiers: ProjectIdentifiers
+
+
+def get_project_identities(conn: sqlite3.Connection) -> dict[int, ProjectIdentity]:
+    """Return the identity of every project in the run, keyed by project_idx.
+
+    Both the primary plate project and any per-sample (secondary) project
+    are in scope. Raises ValueError unless the database holds exactly one
+    processing run.
+    """
+    run_idx = get_single_run_idx(conn)
+    project_rows = _fetch_run_projects(conn, run_idx)
+
+    # ENA study accessions are not stored
+    identities = {
+        project_idx: ProjectIdentity(
+            project_idx, name, ProjectIdentifiers(bioproject, None, export_id)
+        )
+        for project_idx, name, _, bioproject, export_id in project_rows
+    }
+    return identities
 
 
 class PlatformSampleInfo(NamedTuple):

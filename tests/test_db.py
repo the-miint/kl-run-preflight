@@ -32,6 +32,7 @@ from run_preflight.db import (
     PlatformSampleInfo,
     PreflightDataFacts,
     ProjectIdentifiers,
+    ProjectIdentity,
     _barcodes_are_rc_for_primer,
     _has_do_not_use_token,
     create_db,
@@ -41,6 +42,7 @@ from run_preflight.db import (
     get_input_sample_project_info,
     get_pacbio_sample_info,
     get_preflight_data_facts,
+    get_project_identities,
     get_projects_missing_external_id,
     get_run_projects,
     get_view_columns,
@@ -1042,6 +1044,78 @@ class TestGetRunProjects(unittest.TestCase):
             result = get_run_projects(conn, run_idx)
 
         self.assertEqual(result, [("proj_no_qid", None)])
+
+
+class TestGetProjectIdentities(unittest.TestCase):
+    """Tests for db.get_project_identities."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_get_project_identities(self):
+        # Primary project only
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(
+                proj1, "proj1", ProjectIdentifiers("PRJNA001", None, None)
+            )
+        }
+        self.assertEqual(result, expected)
+
+    def test_get_project_identities_primary_and_secondary(self):
+        # A per-sample project on the plate is in scope; a project reached by
+        # no sample in the run is not
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            proj2 = _helpers.seed_project(
+                conn, project_name="proj2", external_project_id="2"
+            )
+            _helpers.seed_project(
+                conn,
+                project_name="proj3",
+                external_project_id="3",
+                bioproject_accession="PRJNA003",
+            )
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            _helpers.seed_committed_sample_chain(conn, plate, proj2, run, "S2", "A2")
+            set_project_identifier(
+                conn, "study_export_entity_id", "E2", project_name="proj2"
+            )
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(
+                proj1, "proj1", ProjectIdentifiers("PRJNA001", None, None)
+            ),
+            proj2: ProjectIdentity(
+                proj2, "proj2", ProjectIdentifiers(None, None, "E2")
+            ),
+        }
+        self.assertEqual(result, expected)
+
+    def test_get_project_identities_no_identifier(self):
+        # A project carrying only external_project_id has no identifier set
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(
+                conn, primary_bioproject_accession=None
+            )
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(proj1, "proj1", ProjectIdentifiers(None, None, None))
+        }
+        self.assertEqual(result, expected)
 
 
 class TestHasDoNotUseToken(unittest.TestCase):

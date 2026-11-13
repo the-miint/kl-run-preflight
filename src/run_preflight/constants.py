@@ -202,7 +202,7 @@ InputSampleIdentifierKind = Literal[
 # Alternative lookup keys a setter accepts, of which a caller supplies exactly
 # one; each member is the lookup key's name.
 ProjectLookupKey = Literal["project_name", "external_project_id"]
-InputSampleLookupKey = Literal["input_sample_idx", "biosample_accession"]
+InputSampleIdentifierLookupKey = Literal["sample_name", "input_sample_idx"]
 PacbioSampleLookupKey = Literal["sample_name", "pacbio_sample_idx"]
 
 # Invisible characters stripped from a value's ends alongside whitespace: every
