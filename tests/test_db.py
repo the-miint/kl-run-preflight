@@ -38,7 +38,7 @@ from run_preflight.db import (
     _barcodes_are_rc_for_primer,
     _has_do_not_use_token,
     create_db,
-    find_input_sample_by_locator,
+    get_input_sample_idx_by_locator,
     get_amplicon_sample_info,
     get_illumina_sample_info,
     get_illumina_sample_rows,
@@ -51,6 +51,7 @@ from run_preflight.db import (
     get_run_projects,
     get_view_columns,
     lookup_project_by_key,
+    require_named_input_samples,
     sample_kind_names,
 )
 from run_preflight.legacy.api import load_legacy_csv
@@ -939,6 +940,70 @@ class TestGetProjectsMissingExternalId(unittest.TestCase):
         self.assertEqual(missing, ["proj_secondary_no_qid"])
 
 
+class TestRequireNamedInputSamples(unittest.TestCase):
+    """Tests for db.require_named_input_samples."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_require_named_input_samples(self):
+        # A named sample and a replicate named only at the prep level both pass
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            _helpers.seed_committed_sample_chain(
+                conn,
+                plate,
+                proj1,
+                run,
+                None,
+                "A2",
+                prs_name="R1.r1",
+                biosample_accession="SAMN002",
+            )
+            result = require_named_input_samples(conn, include_do_not_use=True)
+
+        self.assertIsNone(result)
+
+    def test_require_named_input_samples_raise_nameless_err(self):
+        # Every nameless sample is listed in one error
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            ins2, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A2", biosample_accession="SAMN002"
+            )
+            ins3, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A3", biosample_accession="SAMN003"
+            )
+            with self.assertRaisesRegex(
+                ValueError, rf"\[{ins2}, {ins3}\] have no effective sample name"
+            ):
+                require_named_input_samples(conn, include_do_not_use=False)
+
+    def test_require_named_input_samples_do_not_use(self):
+        # A flagged nameless sample is ignored unless flagged samples are included
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            ins1, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A1", biosample_accession="SAMN001"
+            )
+            set_input_sample_do_not_use(conn, ins1)
+            default_result = require_named_input_samples(conn, include_do_not_use=False)
+            with self.assertRaisesRegex(
+                ValueError, rf"\[{ins1}\] have no effective sample name"
+            ):
+                require_named_input_samples(conn, include_do_not_use=True)
+
+        self.assertIsNone(default_result)
+
+
 class TestGetInputSampleProjectInfo(unittest.TestCase):
     """Tests for db.get_input_sample_project_info."""
 
@@ -1276,7 +1341,7 @@ class TestGetInputSampleIdentities(unittest.TestCase):
 
 
 class TestFindInputSampleByLocator(unittest.TestCase):
-    """Tests for db.find_input_sample_by_locator."""
+    """Tests for db.get_input_sample_idx_by_locator."""
 
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -1294,39 +1359,41 @@ class TestFindInputSampleByLocator(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def test_find_input_sample_by_locator(self):
+    def test_get_input_sample_idx_by_locator(self):
         # Every locator the reader hands out resolves back to its sample
         with open_db(self.db_path) as conn:
             identities = get_input_sample_identities(conn)
-            result = [find_input_sample_by_locator(conn, i.locator) for i in identities]
+            result = [
+                get_input_sample_idx_by_locator(conn, i.locator) for i in identities
+            ]
 
         self.assertEqual(result, [self.ins1, self.ins2])
 
-    def test_find_input_sample_by_locator_do_not_use(self):
+    def test_get_input_sample_idx_by_locator_do_not_use(self):
         # A sample flagged do-not-use still resolves
         with open_db(self.db_path) as conn:
             set_input_sample_do_not_use(conn, self.ins1)
-            result = find_input_sample_by_locator(conn, _locator(self.ins1))
+            result = get_input_sample_idx_by_locator(conn, _locator(self.ins1))
 
         self.assertEqual(result, self.ins1)
 
-    def test_find_input_sample_by_locator_unparseable(self):
+    def test_get_input_sample_idx_by_locator_unparseable(self):
         with open_db(self.db_path) as conn:
             with pytest.raises(
                 ValueError, match="^Unparseable input_sample locator: 'garbage'$"
             ):
-                find_input_sample_by_locator(conn, "garbage")
+                get_input_sample_idx_by_locator(conn, "garbage")
 
-    def test_find_input_sample_by_locator_missing(self):
+    def test_get_input_sample_idx_by_locator_missing(self):
         locator = _locator(999)
         with open_db(self.db_path) as conn:
             with pytest.raises(
                 ValueError,
                 match=f"^No input_sample in this preflight matches locator {re.escape(repr(locator))}$",  # noqa: E501
             ):
-                find_input_sample_by_locator(conn, locator)
+                get_input_sample_idx_by_locator(conn, locator)
 
-    def test_find_input_sample_by_locator_mismatch(self):
+    def test_get_input_sample_idx_by_locator_mismatch(self):
         # The idx exists, but the run or plate name is not this preflight's
         expected = _locator(self.ins1)
         for locator in (
@@ -1338,7 +1405,7 @@ class TestFindInputSampleByLocator(unittest.TestCase):
                     ValueError,
                     match=f"^Locator {re.escape(repr(locator))} does not match this preflight's {re.escape(repr(expected))}$",  # noqa: E501
                 ):
-                    find_input_sample_by_locator(conn, locator)
+                    get_input_sample_idx_by_locator(conn, locator)
 
 
 class TestHasDoNotUseToken(unittest.TestCase):

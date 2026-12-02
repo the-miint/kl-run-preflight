@@ -25,8 +25,8 @@ until the first release is tagged.
   missing identifiers is returned rather than refused; a control /
   `project_idx` pairing violation still raises `ValueError`.
 
-- **`find_input_sample_by_locator` resolves a stored locator**: it returns the
-  `input_sample_idx` the locator names, including for a sample flagged
+- **`get_input_sample_idx_by_locator` resolves a stored locator**: it returns
+  the `input_sample_idx` the locator names, including for a sample flagged
   do-not-use, and raises `ValueError` if the locator cannot be parsed, names no
   input sample in the run, or does not match this preflight's run and plate
   names.
@@ -34,9 +34,8 @@ until the first release is tagged.
 - **`get_project_identities` lists the run's projects keyed by
   `project_idx`**: each `ProjectIdentity` carries the project's
   `project_idx`, `project_name`, and `identifiers` (a `ProjectIdentifiers`).
-  Its scope is every primary and per-sample project in the run, the same as
-  `get_run_projects`, and a project with no identifier set is returned rather
-  than refused.
+  Its scope is every primary and per-sample project in the run, and a project
+  with no identifier set is returned rather than refused.
 
 - **`set_input_samples_do_not_use_by_identifier` flags input samples by any
   identifier**: given an identifier kind (`biosample_accession`,
@@ -299,6 +298,12 @@ until the first release is tagged.
   raises `ValueError`. Existing calls passing `sample_name=` behave as before,
   except that the no-match and ambiguous error messages now name the key
   `sample_name` rather than `Sample_Name`.
+
+- **`set_project_identifier` can be keyed by `project_idx`**: the caller
+  supplies exactly one of `project_name`, `external_project_id`, or the new
+  `project_idx`, and none or more than one raises `ValueError`. Existing calls
+  behave as before, except that the error for a missing or extra key now names
+  all three keys.
 
 - **Breaking: `set_input_sample_do_not_use` affects exactly one input
   sample**: it takes only `input_sample_idx` (positionally or by keyword) and
@@ -578,6 +583,19 @@ until the first release is tagged.
   of `add_katharoseq_sample` are now annotated `float | None`, matching the
   REAL column; `get_katharoseq_sample_info` already returned floats, and a
   serial dilution can give a fractional count.
+
+- `KatharoseqSampleInfo.sample_name`, the `sample_name` element of
+  `get_input_sample_project_info` rows, and the `sample_name` element of
+  `get_illumina_sample_rows` rows are now annotated `str | None`, matching the
+  nullable `input_sample.sample_name` column; each already returned None for a
+  sample identified only by another identifier.
+
+- `save_legacy_csv` and `save_legacy_sample_id_map_csv` raise `ValueError`,
+  naming each `input_sample_idx`, when a sample they would write has no
+  sample name. The omnibus CSV previously wrote a `Sample_ID` of `None` beside
+  an empty `Sample_Name`, and the map wrote an empty name. The map checks only
+  the samples it writes, so a nameless sample excluded as do-not-use does not
+  block it; `save_bclconvert_v1_csv` still writes an empty `Sample_Name` cell.
 
 - `set_prepped_sample_do_not_use` no longer stores an explicit "not flagged"
   value for `0`; `update_lane` rejects a lane that is not a positive integer;

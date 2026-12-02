@@ -21,6 +21,7 @@ from ..db import (
     get_section_formats,
     get_single_run_idx,
     populate_db,
+    require_named_input_samples,
 )
 from ..file_io import atomic_write, load_db_bytes, save_db_file
 from .parser import parse_amplicon_prep, parse_omnibus_text, read_omnibus_text
@@ -161,7 +162,7 @@ def save_legacy_csv(conn: sqlite3.Connection, csv_path: str) -> None:
             or if any project reachable from the run has NULL
             external_project_id (legacy CSVs require a QiitaID column
             value for every project, so such a DB cannot be losslessly
-            reconstructed).
+            reconstructed), or if any sample has no sample name.
     """
     # Confirm exactly one processing run before reconstructing
     run_idx = get_single_run_idx(conn)
@@ -175,6 +176,9 @@ def save_legacy_csv(conn: sqlite3.Connection, csv_path: str) -> None:
             f"{missing} have NULL external_project_id "
             "(legacy CSVs require a QiitaID for every project)"
         )
+
+    # Legacy CSV's Sample_Name column has no NULL representation either
+    require_named_input_samples(conn, include_do_not_use=True)
 
     csv_text = reconstruct_omnibus(conn, run_idx)
 
@@ -196,9 +200,12 @@ def save_legacy_sample_id_map_csv(
     is True.
 
     Raises:
-        ValueError: If *conn* lacks exactly one processing run, or has
-            no illumina_sample rows.
+        ValueError: If *conn* lacks exactly one processing run, has no
+            illumina_sample rows, or has a written sample with no sample name.
     """
+    # The map's purpose is naming each sample, so a nameless one is refused
+    require_named_input_samples(conn, include_do_not_use=include_do_not_use)
+
     # Pull (illumina_sample_idx, sample_name) pairs from the run;
     # do_not_use-flagged samples are omitted unless the caller opts in.
     rows = [

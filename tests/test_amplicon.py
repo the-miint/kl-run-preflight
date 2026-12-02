@@ -117,6 +117,26 @@ class TestKatharoseq(unittest.TestCase):
                 [KatharoseqSampleInfo(ins, "kath1", 7000.0, "R1")],
             )
 
+    def test_get_katharoseq_sample_info_nameless(self):
+        # A control identified only by its biosample accession has no name
+        with open_db(self.db_path) as conn:
+            proj = seed_project(conn, bioproject_accession="PRJNA1")
+            plate = seed_plate(conn, proj)
+            ins = seed_input_sample(
+                conn,
+                plate,
+                None,
+                sample_name=None,
+                sample_type_name="katharoseq_cells_positive_control",
+                biosample_accession="SAMN001",
+            )
+            add_katharoseq_sample(conn, ins, number_of_cells=7000, rack_id="R1")
+            conn.commit()
+            infos = get_katharoseq_sample_info(conn)
+
+        expected = [KatharoseqSampleInfo(ins, None, 7000.0, "R1")]
+        self.assertEqual(infos, expected)
+
     def test_add_katharoseq_sample_fractional_cells(self):
         # A serial dilution's fractional cell count round-trips unchanged
         with open_db(self.db_path) as conn:

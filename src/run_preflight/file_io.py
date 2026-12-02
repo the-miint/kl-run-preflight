@@ -134,7 +134,8 @@ def save_bclconvert_v1_csv(
     only when illumina_sample.lane is non-null; Settings keys appear
     only when their illumina_run column is non-null. When
     *include_sample_name* is True, the raw effective sample_name is
-    emitted as a Sample_Name column immediately after Sample_ID.
+    emitted as a Sample_Name column immediately after Sample_ID; a sample
+    with no name gets an empty Sample_Name cell rather than an error.
 
     Samples flagged do_not_use are excluded unless *include_do_not_use*
     is True.
@@ -159,7 +160,7 @@ def save_bclconvert_v1_csv(
 
 def _format_bclconvert_v1(
     settings: dict[str, str | None],
-    data_rows: list[tuple[int, int | None, str, str, str, str]],
+    data_rows: list[tuple[int, int | None, str, str, str, str | None]],
     include_sample_name: bool,
 ) -> str:
     """Build a bcl-convert v1 sample sheet from pre-fetched data."""

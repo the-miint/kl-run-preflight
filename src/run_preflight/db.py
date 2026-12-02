@@ -248,31 +248,40 @@ def get_single_run_idx(conn: sqlite3.Connection) -> int:
     return run_idxs[0]
 
 
+class _RunProjectRow(NamedTuple):
+    """One project in a run; each field is the project column it holds."""
+
+    project_idx: int
+    project_name: str
+    external_project_id: str | None
+    bioproject_accession: str | None
+    study_export_entity_id: str | None
+
+
 def _fetch_run_projects(
     conn: sqlite3.Connection,
     run_idx: int,
-) -> list[tuple[int, str, str | None, str | None, str | None]]:
+) -> list[_RunProjectRow]:
     """Return each project in *run_idx* with its name and external IDs.
 
-    Each row is (project_idx, project_name, external_project_id,
-    bioproject_accession, study_export_entity_id). Both the primary plate
-    project and any per-sample (secondary) project are in scope, sorted by
-    project_name.
+    Both the primary plate project and any per-sample (secondary) project
+    are in scope, sorted by project_name.
     """
+    # Select the row's fields by name, so the SELECT cannot drift from them
+    project_cols = ", ".join(f"p.{field}" for field in _RunProjectRow._fields)
+
     # Primary projects: reachable via input_plate.primary_project_idx.
     # Secondary projects: reachable via input_sample.project_idx.
     cur = conn.execute(
-        """
-        SELECT DISTINCT p.project_idx, p.project_name, p.external_project_id,
-               p.bioproject_accession, p.study_export_entity_id
+        f"""
+        SELECT DISTINCT {project_cols}
         FROM project p
         JOIN input_plate ip ON ip.primary_project_idx = p.project_idx
         JOIN input_sample ins ON ins.input_plate_idx = ip.input_plate_idx
         JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
         WHERE cs.run_idx = ?
         UNION
-        SELECT DISTINCT p.project_idx, p.project_name, p.external_project_id,
-               p.bioproject_accession, p.study_export_entity_id
+        SELECT DISTINCT {project_cols}
         FROM project p
         JOIN input_sample ins ON ins.project_idx = p.project_idx
         JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
@@ -281,7 +290,8 @@ def _fetch_run_projects(
         """,
         (run_idx, run_idx),
     )
-    project_rows = cur.fetchall()
+    raw_rows = cur.fetchall()
+    project_rows = [_RunProjectRow._make(row) for row in raw_rows]
     return project_rows
 
 
@@ -296,7 +306,7 @@ def get_run_projects(
     is None for a reachable project that has none set.
     """
     project_rows = _fetch_run_projects(conn, run_idx)
-    run_projects = [(name, external_id) for _, name, external_id, *_ in project_rows]
+    run_projects = [(row.project_name, row.external_project_id) for row in project_rows]
     return run_projects
 
 
@@ -373,6 +383,47 @@ def get_projects_missing_external_id(
         for name, external_project_id in get_run_projects(conn, run_idx)
         if external_project_id is None
     ]
+
+
+def require_named_input_samples(
+    conn: sqlite3.Connection, *, include_do_not_use: bool
+) -> None:
+    """Raise unless every prep in the run has an effective sample name.
+
+    A prep's effective name is its own sample_name when set, else its input
+    sample's sample_name. An input sample is reported when any of its preps
+    lacks an effective name. Preps whose effective do_not_use flag is set
+    are ignored unless *include_do_not_use* is True.
+
+    Raises:
+        ValueError: If the database does not hold exactly one processing
+            run, or naming each input_sample_idx with a nameless prep.
+    """
+    run_idx = get_single_run_idx(conn)
+    do_not_use_filter = _do_not_use_filter(include_do_not_use, "psn.")
+
+    # Collect each input sample with a prep whose effective name is NULL
+    cur = conn.execute(
+        f"""
+        SELECT DISTINCT cs.input_sample_idx
+        FROM prepped_sample_name psn
+        JOIN prepped_sample prs
+            ON prs.prepped_sample_idx = psn.prepped_sample_idx
+        JOIN compression_sample cs
+            ON prs.compression_sample_idx = cs.compression_sample_idx
+        WHERE cs.run_idx = ?
+        AND psn.sample_name IS NULL
+        {do_not_use_filter}
+        ORDER BY cs.input_sample_idx
+        """,
+        (run_idx,),
+    )
+    nameless_idxs = [input_sample_idx for (input_sample_idx,) in cur.fetchall()]
+    if nameless_idxs:
+        raise ValueError(
+            f"Input sample(s) {nameless_idxs} have no effective sample name; "
+            "set a sample name on each before writing"
+        )
 
 
 def get_legacy_format_idx(cur, sheet_type: str, sheet_version: int) -> int | None:
@@ -674,7 +725,7 @@ def get_input_sample_project_info(
     conn: sqlite3.Connection,
     *,
     include_do_not_use: bool = False,
-) -> list[tuple[str, str | None, bool]]:
+) -> list[tuple[str | None, str | None, bool]]:
     """Return distinct (sample_name, external_project_id, is_control) rows.
 
     Resolves the sole processing_run via get_single_run_idx and returns
@@ -683,6 +734,7 @@ def get_input_sample_project_info(
     plates yield a single row. external_project_id is that of the sample's
     effective project (its own project, or the plate's primary project for
     controls); is_control is True when input_sample.project_idx is NULL.
+    sample_name is None for a sample with no name.
 
     Unless *include_do_not_use* is True, prep rows whose effective
     do_not_use flag is set are dropped before the collapse, so a sample
@@ -721,7 +773,7 @@ def get_input_sample_project_info(
 def lookup_project_by_key(
     cur,
     key_col: ProjectLookupKey,
-    key_value: str,
+    key_value: str | int,
     identifier_kind: ProjectIdentifierKind,
 ) -> tuple[int, str | None] | None:
     """Return (project_idx, <identifier_kind>) for the project where key_col = key_value.
@@ -735,8 +787,10 @@ def lookup_project_by_key(
         identifier_kind: The identifier column whose value the row carries.
 
     Returns:
-        tuple[int, str | None] | None: The matching row, or None if no
-        project matches.
+        tuple[int, str | None] | None: None if no project matches; otherwise
+        (project_idx, current_value), where project_idx identifies the
+        matched project and current_value is the value stored in its 
+        *identifier_kind* column (or None when that identifier is unset.)
 
     Raises:
         ValueError: If *key_col* is not a supported lookup column, or if
@@ -924,15 +978,15 @@ def get_project_identities(conn: sqlite3.Connection) -> dict[int, ProjectIdentit
 
     # ENA study accessions are not stored
     identities = {
-        project_idx: ProjectIdentity(
-            project_idx,
-            name,
+        row.project_idx: ProjectIdentity(
+            row.project_idx,
+            row.project_name,
             ProjectIdentifiers(
-                bioproject, None, export_id
+                row.bioproject_accession, None, row.study_export_entity_id
             ),  # same-pattern-ok: one-line
             # record build; a shared helper would obscure it
         )
-        for project_idx, name, _, bioproject, export_id in project_rows
+        for row in project_rows
     }
     return identities
 
@@ -1289,8 +1343,7 @@ class InputSampleIdentity(NamedTuple):
     projects for a control on a shared plate, ordered by project name, and is
     otherwise empty. effective_do_not_use is True when the sample's own
     do_not_use flag is set or every one of its preps is flagged. locator is an
-    opaque string naming this sample in this preflight; store it as is and
-    resolve it with find_input_sample_by_locator.
+    opaque string naming this sample in this preflight; store it as is.
     """
 
     input_sample_idx: int
@@ -1347,7 +1400,7 @@ def get_input_sample_identities(
     return identities
 
 
-def find_input_sample_by_locator(conn: sqlite3.Connection, locator: str) -> int:
+def get_input_sample_idx_by_locator(conn: sqlite3.Connection, locator: str) -> int:
     """Return the input_sample_idx that *locator* names in this preflight.
 
     A sample flagged do-not-use still resolves.
@@ -1434,7 +1487,7 @@ class KatharoseqSampleInfo(NamedTuple):
     """
 
     input_sample_idx: int
-    sample_name: str
+    sample_name: str | None
     number_of_cells: float | None
     rack_id: str | None
 
@@ -1490,15 +1543,15 @@ def get_illumina_sample_rows(
     conn: sqlite3.Connection,
     *,
     include_do_not_use: bool = False,
-) -> list[tuple[int, int | None, str, str, str, str]]:
+) -> list[tuple[int, int | None, str, str, str, str | None]]:
     """Return per-illumina_sample data tuples for the sole processing run.
 
     Each tuple is (illumina_sample_idx, lane, i7_sequence, i5_sequence,
     project_name, sample_name), ordered by illumina_sample_idx.
     sample_name follows the legacy rule: prepped_sample.sample_name when
-    populated for a replicate, else input_sample.sample_name. Rows whose
-    effective do_not_use flag is set are excluded unless
-    *include_do_not_use* is True.
+    populated for a replicate, else input_sample.sample_name, and None when
+    neither is set. Rows whose effective do_not_use flag is set are
+    excluded unless *include_do_not_use* is True.
 
     Raises:
         ValueError: If *conn* lacks exactly one processing run.

@@ -315,19 +315,21 @@ def set_project_identifier(
     *,
     project_name: str | None = None,
     external_project_id: str | None = None,
+    project_idx: int | None = None,
     reason: str | None = None,
 ) -> None:
     """Set one identifier column on the project matching the given key.
 
-    Exactly one of *project_name* or *external_project_id* must be a
-    non-empty string. *value* may be None to clear.
+    Exactly one of *project_name*, *external_project_id*, or *project_idx*
+    must be supplied. *value* may be None to clear.
 
     Raises:
         ValueError: If *identifier_kind* is not a project identifier, if
-            zero or two keys are supplied, if the supplied key or *value*
-            is empty or whitespace-only, or if no project matches the
-            supplied key.
-        TypeError: If the supplied key, *value*, or *reason* is not a str.
+            zero or more than one key is supplied, if *project_name*,
+            *external_project_id*, or *value* is empty or whitespace-only,
+            or if no project matches the supplied key.
+        TypeError: If *project_name*, *external_project_id*, *value*, or
+            *reason* is not a str.
         sqlite3.IntegrityError: If another project already holds *value*,
             or if clearing *value* would leave the project with no
             identifier.
@@ -336,29 +338,31 @@ def set_project_identifier(
     value = _require_nonempty_or_none(value, "value")
     reason = _require_nonempty_or_none(reason, "reason")
 
-    # Require exactly one supplied key, then reject it if empty, so an empty
-    # key is never silently ignored or matched
+    # Require exactly one supplied key, then reject a string key if empty, so
+    # an empty key is never silently ignored or matched
     key_col, key_value = _require_exactly_one_key(
         (
             (DB_COL_PROJECT_NAME, project_name),
             (DB_COL_EXTERNAL_PROJECT_ID, external_project_id),
+            (DB_COL_PROJECT_IDX, project_idx),
         ),
         ProjectLookupKey,
         "project lookup key",
     )
-    key_value = _require_nonempty(key_value, key_col)
+    if key_col != DB_COL_PROJECT_IDX:
+        key_value = _require_nonempty(key_value, key_col)
 
     # Resolve the chosen key to project_idx and capture the prior value
     cur = conn.cursor()
     match = lookup_project_by_key(cur, key_col, key_value, identifier_kind)
     if match is None:
         raise ValueError(f"No project matches {key_col} {key_value!r}")
-    project_idx, old_value = match
+    target_idx, old_value = match
     _apply_single_row_update(
         conn,
         TABLE_PROJECT,
         DB_COL_PROJECT_IDX,
-        project_idx,
+        target_idx,
         identifier_kind,
         old_value,
         value,

@@ -444,6 +444,23 @@ class TestSetProjectIdentifier(_IdentifierSetterTestBase):
     def test_set_project_identifier_audit(self):
         self._assert_audited(self.project_idx, {"project_name": "proj1"})
 
+    def test_set_project_identifier_by_project_idx(self):
+        self._assert_each_kind_lands(
+            self.project_idx, {"project_idx": self.project_idx}
+        )
+
+    def test_set_project_identifier_by_project_idx_audit(self):
+        self._assert_audited(self.project_idx, {"project_idx": self.project_idx})
+
+    def test_set_project_identifier_project_idx_missing(self):
+        with (
+            open_db(self.db_path) as conn,
+            pytest.raises(ValueError, match="^No project matches project_idx 999$"),
+        ):
+            set_project_identifier(
+                conn, "bioproject_accession", "PRJNA007", project_idx=999
+            )
+
     def test_set_bioproject_accession_deprecated(self):
         # The deprecated wrapper warns, then forwards each key, the value, and
         # the reason; one call per key exercises both
@@ -1547,8 +1564,8 @@ class TestSetterArgumentChecks(_UpdatesTestBase):
                     identifier_kind="bioproject_accession",
                     value="PRJNA005",
                 ),
-                "project_name or external_project_id",
-                {"project_name": "proj1", "external_project_id": "1"},
+                "project_name or external_project_id or project_idx",
+                {"project_name": "proj1", "project_idx": 1},
             ),
             "set_pacbio_sample_run_details": (
                 partial(set_pacbio_sample_run_details, movie_context_id="m84"),

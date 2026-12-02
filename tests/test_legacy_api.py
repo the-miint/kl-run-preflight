@@ -508,6 +508,55 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
             "illumina_sample_idx,Sample_Name\n1,S1\n2,S2\n",
         )
 
+    def test_save_legacy_csv_and_sample_id_map_csv_raise_nameless_err(self):
+        # Neither legacy writer can represent a sample that has no name
+        project_idx, plate_idx, run_idx = self._seed_illumina_run()
+        ins_idx, _, prs_idx = _helpers.seed_sample_chain(
+            self.conn,
+            plate_idx,
+            project_idx,
+            run_idx,
+            sample_name=None,
+            biosample_accession="SAMN001",
+        )
+        _helpers.seed_illumina_sample(self.conn, prs_idx)
+        self.conn.commit()
+
+        for writer in (save_legacy_csv, save_legacy_sample_id_map_csv):
+            with (
+                self.subTest(writer=writer.__name__),
+                self.assertRaisesRegex(
+                    ValueError, rf"\[{ins_idx}\] have no effective sample name"
+                ),
+            ):
+                writer(self.conn, str(self.out_path))
+        self.assertFalse(self.out_path.exists())
+
+    def test_save_legacy_sample_id_map_csv_excludes_flagged_nameless(self):
+        # A flagged nameless sample is excluded by default, so it blocks nothing
+        project_idx, plate_idx, run_idx = self._seed_illumina_run()
+        _, _, prs1 = _helpers.seed_sample_chain(
+            self.conn, plate_idx, project_idx, run_idx, sample_name="S1", well="A1"
+        )
+        ins2, _, prs2 = _helpers.seed_sample_chain(
+            self.conn,
+            plate_idx,
+            project_idx,
+            run_idx,
+            sample_name=None,
+            well="A2",
+            biosample_accession="SAMN002",
+        )
+        _helpers.seed_illumina_sample(self.conn, prs1)
+        _helpers.seed_illumina_sample(self.conn, prs2)
+        self.conn.commit()
+        set_input_sample_do_not_use(self.conn, ins2)
+
+        save_legacy_sample_id_map_csv(self.conn, str(self.out_path))
+
+        expected = "illumina_sample_idx,Sample_Name\n1,S1\n"
+        self.assertEqual(self.out_path.read_text(), expected)
+
     def test_save_legacy_sample_id_map_csv_replicates(self):
         # Replicates: prepped_sample.sample_name populated, so the per-
         # replicate alias appears as Sample_Name instead of orig_name
