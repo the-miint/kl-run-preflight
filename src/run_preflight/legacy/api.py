@@ -203,9 +203,6 @@ def save_legacy_sample_id_map_csv(
         ValueError: If *conn* lacks exactly one processing run, has no
             illumina_sample rows, or has a written sample with no sample name.
     """
-    # The map's purpose is naming each sample, so a nameless one is refused
-    require_named_input_samples(conn, include_do_not_use=include_do_not_use)
-
     # Pull (illumina_sample_idx, sample_name) pairs from the run;
     # do_not_use-flagged samples are omitted unless the caller opts in.
     rows = [
@@ -214,6 +211,9 @@ def save_legacy_sample_id_map_csv(
     ]
     if not rows:
         raise ValueError("run has no illumina_sample rows; cannot write sample id map")
+
+    # The map's purpose is naming each sample, so a nameless one is refused
+    require_named_input_samples(conn, include_do_not_use=include_do_not_use)
 
     # Format the CSV text in a DB-free path, then write it out
     output = io.StringIO()

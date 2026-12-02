@@ -92,8 +92,8 @@ implementation.
       never written; persisting an edit takes an explicit `save_db_file`.
     - Internally: confirm the DB holds exactly one `processing_run` (raises
       `ValueError` if zero or multiple), reject any project with a NULL
-      `external_project_id`, then `reconstruct.reconstruct_omnibus` → write the
-      text to file.
+      `external_project_id`, reject any sample with no sample name, then
+      `reconstruct.reconstruct_omnibus` → write the text to file.
 
 3) Round-trip a legacy omnibus file through SQLite format (used only for
    testing):

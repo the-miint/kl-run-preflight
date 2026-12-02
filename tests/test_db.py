@@ -38,11 +38,11 @@ from run_preflight.db import (
     _barcodes_are_rc_for_primer,
     _has_do_not_use_token,
     create_db,
-    get_input_sample_idx_by_locator,
     get_amplicon_sample_info,
     get_illumina_sample_info,
     get_illumina_sample_rows,
     get_input_sample_identities,
+    get_input_sample_idx_by_locator,
     get_input_sample_project_info,
     get_pacbio_sample_info,
     get_preflight_data_facts,
@@ -1340,7 +1340,7 @@ class TestGetInputSampleIdentities(unittest.TestCase):
         )
 
 
-class TestFindInputSampleByLocator(unittest.TestCase):
+class TestGetInputSampleIdxByLocator(unittest.TestCase):
     """Tests for db.get_input_sample_idx_by_locator."""
 
     def setUp(self):

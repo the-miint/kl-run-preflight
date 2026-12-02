@@ -397,7 +397,8 @@ def require_named_input_samples(
 
     Raises:
         ValueError: If the database does not hold exactly one processing
-            run, or naming each input_sample_idx with a nameless prep.
+            run, or if any prep in scope lacks an effective name; the
+            message names each such prep's input_sample_idx.
     """
     run_idx = get_single_run_idx(conn)
     do_not_use_filter = _do_not_use_filter(include_do_not_use, "psn.")
@@ -789,8 +790,8 @@ def lookup_project_by_key(
     Returns:
         tuple[int, str | None] | None: None if no project matches; otherwise
         (project_idx, current_value), where project_idx identifies the
-        matched project and current_value is the value stored in its 
-        *identifier_kind* column (or None when that identifier is unset.)
+        matched project and current_value is the value stored in its
+        *identifier_kind* column (or None when that identifier is unset).
 
     Raises:
         ValueError: If *key_col* is not a supported lookup column, or if

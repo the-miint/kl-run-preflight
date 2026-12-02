@@ -508,8 +508,8 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
             "illumina_sample_idx,Sample_Name\n1,S1\n2,S2\n",
         )
 
-    def test_save_legacy_csv_and_sample_id_map_csv_raise_nameless_err(self):
-        # Neither legacy writer can represent a sample that has no name
+    def _assert_nameless_err(self, writer) -> None:
+        """Assert *writer* refuses a run holding one nameless sample, unwritten."""
         project_idx, plate_idx, run_idx = self._seed_illumina_run()
         ins_idx, _, prs_idx = _helpers.seed_sample_chain(
             self.conn,
@@ -522,15 +522,19 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         _helpers.seed_illumina_sample(self.conn, prs_idx)
         self.conn.commit()
 
-        for writer in (save_legacy_csv, save_legacy_sample_id_map_csv):
-            with (
-                self.subTest(writer=writer.__name__),
-                self.assertRaisesRegex(
-                    ValueError, rf"\[{ins_idx}\] have no effective sample name"
-                ),
-            ):
-                writer(self.conn, str(self.out_path))
+        with self.assertRaisesRegex(
+            ValueError, rf"\[{ins_idx}\] have no effective sample name"
+        ):
+            writer(self.conn, str(self.out_path))
         self.assertFalse(self.out_path.exists())
+
+    def test_save_legacy_csv_nameless_err(self):
+        # The omnibus CSV cannot represent a sample that has no name
+        self._assert_nameless_err(save_legacy_csv)
+
+    def test_save_legacy_sample_id_map_csv_nameless_err(self):
+        # The map cannot represent a sample that has no name
+        self._assert_nameless_err(save_legacy_sample_id_map_csv)
 
     def test_save_legacy_sample_id_map_csv_excludes_flagged_nameless(self):
         # A flagged nameless sample is excluded by default, so it blocks nothing
@@ -620,15 +624,17 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         self.assertEqual(self.out_path.read_text(), expected)
 
     def test_save_legacy_sample_id_map_csv_no_illumina_samples(self):
-        # A run with no illumina_sample rows must raise ValueError
+        # A run with no illumina_sample rows must raise ValueError, reported
+        # ahead of its nameless sample, which the map would never write
         project_idx, plate_idx, run_idx = self._seed_illumina_run()
         _helpers.seed_sample_chain(
             self.conn,
             plate_idx,
             project_idx,
             run_idx,
-            sample_name="S1",
+            sample_name=None,
             well="A1",
+            biosample_accession="SAMN001",
         )
         self.conn.commit()
 
