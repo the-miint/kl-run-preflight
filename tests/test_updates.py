@@ -14,6 +14,7 @@ from typing import get_args
 import pytest
 
 from run_preflight.constants import (
+    DB_COL_DO_NOT_USE,
     DB_COL_EXTERNAL_PROJECT_ID,
     DB_COL_INPUT_SAMPLE_IDX,
     DB_COL_PROJECT_IDX,
@@ -1089,10 +1090,10 @@ class TestSetInputSampleDoNotUse(_UpdatesTestBase):
             )
             log_rows = _read_change_log(conn)
 
-        do_not_use_rows = [row for row in log_rows if row[2] == "do_not_use"]
+        do_not_use_rows = [row for row in log_rows if row[2] == DB_COL_DO_NOT_USE]
         expected = [
-            (TABLE_INPUT_SAMPLE, ins1, "do_not_use", "0", "1", "dup"),
-            (TABLE_INPUT_SAMPLE, ins2, "do_not_use", "0", "1", "dup"),
+            (TABLE_INPUT_SAMPLE, ins1, DB_COL_DO_NOT_USE, "0", "1", "dup"),
+            (TABLE_INPUT_SAMPLE, ins2, DB_COL_DO_NOT_USE, "0", "1", "dup"),
         ]
         self.assertEqual(do_not_use_rows, expected)
 

@@ -289,6 +289,13 @@ DB_COL_PACBIO_SAMPLE_IDX = "pacbio_sample_idx"
 DB_COL_RUN_IDX = "run_idx"
 DB_COL_PROJECT_IDX = "project_idx"
 
+# Field names and separators of the input-sample locator
+LOCATOR_FIELD_INPUT_SAMPLE_IDX = "input_sample_idx"
+LOCATOR_FIELD_RUN = "run"
+LOCATOR_FIELD_PLATE = "plate"
+LOCATOR_SEPARATOR = ";"
+LOCATOR_KEY_VALUE_SEPARATOR = "="
+
 
 # ---------------------------------------------------------------------------
 # Reserved reconstruction-view columns

@@ -15,6 +15,22 @@ until the first release is tagged.
 
 ### Added
 
+- **`get_input_sample_identities` lists the run's input samples with a
+  locator**: each `InputSampleIdentity` carries the sample's
+  `input_sample_idx`, `sample_name`, `sample_type`, biosample identifiers,
+  `primary_project_idx`, `secondary_project_idxs`, `effective_do_not_use`, and
+  an opaque `locator` string. `effective_do_not_use` is True when the sample's
+  own `do_not_use` flag is set or every one of its preps is flagged; such a
+  sample is excluded unless `include_do_not_use=True`. A sample
+  missing identifiers is returned rather than refused; a control /
+  `project_idx` pairing violation still raises `ValueError`.
+
+- **`find_input_sample_by_locator` resolves a stored locator**: it returns the
+  `input_sample_idx` the locator names, including for a sample flagged
+  do-not-use, and raises `ValueError` if the locator cannot be parsed, names no
+  input sample in the run, or does not match this preflight's run and plate
+  names.
+
 - **`get_project_identities` lists the run's projects keyed by
   `project_idx`**: each `ProjectIdentity` carries the project's
   `project_idx`, `project_name`, and `identifiers` (a `ProjectIdentifiers`).
@@ -214,10 +230,11 @@ until the first release is tagged.
   `prepped_sample` (two-state per-replicate override: set = exclude this
   replicate, NULL = inherit the input flag), populated at legacy ingest by
   detecting a `.donotuse.` dot-delimited token (case-insensitive) in sample
-  names. Settable for native runs via `set_input_sample_do_not_use` (by index
-  or biosample accession, the latter flagging all matches in one transaction;
-  `value=False` clears the flag) and `set_prepped_sample_do_not_use`
-  (`value=True` flags, `value=None` clears to inherit; `False` is rejected).
+  names. Settable for native runs via `set_input_sample_do_not_use` (by index;
+  `value=False` clears the flag), `set_input_samples_do_not_use_by_identifier`
+  (every input sample carrying an identifier value, in one transaction), and
+  `set_prepped_sample_do_not_use` (`value=True` flags, `value=None` clears to
+  inherit; `False` is rejected).
   Sample fetchers (`get_illumina_sample_rows`, `get_illumina_sample_info`,
   `get_input_sample_project_info`) and the forward writers
   (`save_bclconvert_v1_csv`, `save_legacy_sample_id_map_csv`) exclude flagged
@@ -279,7 +296,9 @@ until the first release is tagged.
 - **`set_input_sample_identifier` can be keyed by `input_sample_idx`**: the
   caller supplies exactly one of `sample_name` (matched through the effective
   sample name, as before) or the new `input_sample_idx`, and neither or both
-  raises `ValueError`. Existing calls passing `sample_name=` are unaffected.
+  raises `ValueError`. Existing calls passing `sample_name=` behave as before,
+  except that the no-match and ambiguous error messages now name the key
+  `sample_name` rather than `Sample_Name`.
 
 - **Breaking: `set_input_sample_do_not_use` affects exactly one input
   sample**: it takes only `input_sample_idx` (positionally or by keyword) and
@@ -554,6 +573,11 @@ until the first release is tagged.
   the detached-load change. The alias delegates, so behaviour is identical.
 
 ### Fixed
+
+- `KatharoseqSampleInfo.number_of_cells` and the `number_of_cells` parameter
+  of `add_katharoseq_sample` are now annotated `float | None`, matching the
+  REAL column; `get_katharoseq_sample_info` already returned floats, and a
+  serial dilution can give a fractional count.
 
 - `set_prepped_sample_do_not_use` no longer stores an explicit "not flagged"
   value for `0`; `update_lane` rejects a lane that is not a positive integer;

@@ -629,15 +629,21 @@ def _set_input_sample_do_not_use_matching(
 ) -> list[int]:
     """Set do_not_use on every input_sample where *key_col* = *key_value*.
 
-    *key_col* is interpolated into the SQL, so the caller must have checked
-    it against a closed set. *value* True flags, False clears. Returns the
-    affected input_sample_idx values in ascending order.
+    *key_col* is input_sample_idx or an input_sample identifier. *value*
+    True flags, False clears. Returns the affected input_sample_idx values in
+    ascending order.
 
     Raises:
-        ValueError: If *value* is neither True nor False, if *reason* is
-            empty or whitespace-only, or if no input_sample matches.
+        ValueError: If *key_col* is neither, if *value* is neither True nor
+            False, if *reason* is empty or whitespace-only, or if no
+            input_sample matches.
         TypeError: If *reason* is not a str.
     """
+    # key_col is interpolated into SQL, so it must be the idx or a known identifier
+    if key_col != DB_COL_INPUT_SAMPLE_IDX:
+        require_literal_member(
+            key_col, InputSampleIdentifierKind, "input_sample identifier"
+        )
     if value is not True and value is not False:
         raise ValueError(
             f"value must be True (flag) or False (clear); {value!r} is not supported"
@@ -692,10 +698,10 @@ def set_input_samples_do_not_use_by_identifier(
     """Set do_not_use on every input_sample whose *identifier_kind* is *identifier_value*.
 
     Input-sample identifiers are not unique (one biosample can appear as
-    several input_samples), so a single call can flag or clear MULTIPLE
+    several input_samples), so a single call can flag or clear several
     input_samples; use set_input_sample_do_not_use to affect exactly one.
-    *value* behaves as there. Returns the affected input_sample_idx values in
-    ascending order.
+    *value* has the same meaning as in set_input_sample_do_not_use. Returns
+    the affected input_sample_idx values in ascending order.
 
     Raises:
         ValueError: If *identifier_kind* is not an input_sample identifier,
@@ -703,10 +709,6 @@ def set_input_samples_do_not_use_by_identifier(
             *reason* is empty or whitespace-only, or if no input_sample matches.
         TypeError: If *identifier_value* or *reason* is not a str.
     """
-    # identifier_kind is interpolated into SQL, so it must be a known column
-    require_literal_member(
-        identifier_kind, InputSampleIdentifierKind, "input_sample identifier"
-    )
     identifier_value = _require_nonempty(identifier_value, "identifier_value")
     affected_idxs = _set_input_sample_do_not_use_matching(
         conn, identifier_kind, identifier_value, value, reason
