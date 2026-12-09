@@ -122,18 +122,21 @@ def _build_db_with_identity_value(
 def _seed_v0_db_with_pending_patch(tmp_path) -> tuple[str, Path]:
     """Create a version-0 DB file plus a one-patch dir; return both paths.
 
-    The patch adds a ``tag`` column to the DB's single ``base`` table, so a
-    caller can assert either that the patch landed on the connection or
-    that the source file was left alone.
+    The DB holds the full schema, so it passes load-time content checks, plus
+    a ``base`` table; the patch adds a ``tag`` column to ``base``, so a caller
+    can assert either that the patch landed on the connection or that the
+    source file was left alone.
     """
     db_path = str(tmp_path / "test.db")
     patches_subdir = tmp_path / "patches"
     patches_subdir.mkdir()
 
-    # Minimal DB deliberately left at version 0 so the patch stays pending
-    conn = sqlite3.connect(db_path)
+    # Real schema plus a test table, deliberately reset to version 0 so the
+    # test patch stays pending
+    conn = create_db(db_path)
     conn.execute("CREATE TABLE base (id INTEGER PRIMARY KEY)")
     conn.execute("PRAGMA user_version = 0")
+    conn.commit()
     conn.close()
 
     (patches_subdir / "001_add_col.sql").write_text(

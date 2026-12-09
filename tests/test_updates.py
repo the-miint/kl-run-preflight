@@ -8,11 +8,13 @@ import sqlite3
 import tempfile
 import unittest
 from collections.abc import Callable
+from functools import partial
 from typing import get_args
 
 import pytest
 
 from run_preflight.constants import (
+    DB_COL_DO_NOT_USE,
     DB_COL_EXTERNAL_PROJECT_ID,
     DB_COL_INPUT_SAMPLE_IDX,
     DB_COL_PROJECT_IDX,
@@ -36,6 +38,7 @@ from run_preflight.updates import (
     set_illumina_run_setting,
     set_input_sample_do_not_use,
     set_input_sample_identifier,
+    set_input_samples_do_not_use_by_identifier,
     set_pacbio_sample_run_details,
     set_prepped_sample_do_not_use,
     set_project_identifier,
@@ -141,7 +144,7 @@ class _IdentifierSetterTestBase(_UpdatesTestBase):
             identifiers = cur.fetchone()
         return identifiers
 
-    def _assert_each_kind_lands(self, row_idx: int, key: dict[str, str]) -> None:
+    def _assert_each_kind_lands(self, row_idx: int, key: dict[str, str | int]) -> None:
         """Set every identifier kind and check each lands in its own column."""
         with open_db(self.db_path) as conn:
             for kind in self._IDENTIFIER_KINDS:
@@ -150,7 +153,7 @@ class _IdentifierSetterTestBase(_UpdatesTestBase):
         expected = tuple(f"val_{kind}" for kind in self._IDENTIFIER_KINDS)
         self.assertEqual(self._read_identifiers(row_idx), expected)
 
-    def _assert_audited(self, row_idx: int, key: dict[str, str]) -> None:
+    def _assert_audited(self, row_idx: int, key: dict[str, str | int]) -> None:
         """Set every kind twice and check each change_log row and reason."""
         # The second set of each kind captures the first one's value as old_value
         with open_db(self.db_path) as conn:
@@ -268,7 +271,10 @@ class TestSetInputSampleIdentifier(_IdentifierSetterTestBase):
 
         with (
             open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="ambiguous"),
+            pytest.raises(
+                ValueError,
+                match="^sample_name 'S1' is ambiguous; resolves to 2 distinct input_samples$",  # noqa: E501
+            ),
         ):
             set_input_sample_identifier(
                 conn, "biosample_accession", "SAMN004", sample_name="S1"
@@ -277,7 +283,9 @@ class TestSetInputSampleIdentifier(_IdentifierSetterTestBase):
     def test_set_input_sample_identifier_missing(self):
         with (
             open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="No input_sample matches"),
+            pytest.raises(
+                ValueError, match="^No input_sample matches sample_name 'nonexistent'$"
+            ),
         ):
             set_input_sample_identifier(
                 conn, "biosample_accession", "SAMN005", sample_name="nonexistent"
@@ -298,6 +306,26 @@ class TestSetInputSampleIdentifier(_IdentifierSetterTestBase):
     def test_set_input_sample_identifier_audit(self):
         ins_idx = self._add_default_sample()
         self._assert_audited(ins_idx, {"sample_name": "S1"})
+
+    def test_set_input_sample_identifier_by_input_sample_idx(self):
+        ins_idx = self._add_default_sample()
+        self._assert_each_kind_lands(ins_idx, {"input_sample_idx": ins_idx})
+
+    def test_set_input_sample_identifier_by_input_sample_idx_audit(self):
+        ins_idx = self._add_default_sample()
+        self._assert_audited(ins_idx, {"input_sample_idx": ins_idx})
+
+    def test_set_input_sample_identifier_input_sample_idx_missing(self):
+        self._add_default_sample()
+        with (
+            open_db(self.db_path) as conn,
+            pytest.raises(
+                ValueError, match="^No input_sample matches input_sample_idx 999$"
+            ),
+        ):
+            set_input_sample_identifier(
+                conn, "biosample_accession", "SAMN005", input_sample_idx=999
+            )
 
     def test_set_biosample_accession_deprecated(self):
         # The deprecated wrapper warns, then forwards its key, value, and reason
@@ -392,29 +420,6 @@ class TestSetProjectIdentifier(_IdentifierSetterTestBase):
                 conn, "bioproject_accession", "PRJNA_TAKEN", project_name="proj1"
             )
 
-    def test_set_project_identifier_no_key(self):
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(
-                ValueError,
-                match="^Exactly one of project_name or external_project_id must be supplied$",  # noqa: E501
-            ),
-        ):
-            set_project_identifier(conn, "bioproject_accession", "PRJNA005")
-
-    def test_set_project_identifier_both_keys(self):
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="Exactly one"),
-        ):
-            set_project_identifier(
-                conn,
-                "bioproject_accession",
-                "PRJNA006",
-                project_name="proj1",
-                external_project_id="1",
-            )
-
     def test_set_project_identifier_missing(self):
         with (
             open_db(self.db_path) as conn,
@@ -438,6 +443,23 @@ class TestSetProjectIdentifier(_IdentifierSetterTestBase):
 
     def test_set_project_identifier_audit(self):
         self._assert_audited(self.project_idx, {"project_name": "proj1"})
+
+    def test_set_project_identifier_by_project_idx(self):
+        self._assert_each_kind_lands(
+            self.project_idx, {"project_idx": self.project_idx}
+        )
+
+    def test_set_project_identifier_by_project_idx_audit(self):
+        self._assert_audited(self.project_idx, {"project_idx": self.project_idx})
+
+    def test_set_project_identifier_project_idx_missing(self):
+        with (
+            open_db(self.db_path) as conn,
+            pytest.raises(ValueError, match="^No project matches project_idx 999$"),
+        ):
+            set_project_identifier(
+                conn, "bioproject_accession", "PRJNA007", project_idx=999
+            )
 
     def test_set_bioproject_accession_deprecated(self):
         # The deprecated wrapper warns, then forwards each key, the value, and
@@ -974,12 +996,12 @@ class TestEmptyStringRejection(_UpdatesTestBase):
         ):
             set_illumina_run_setting(conn, "override_cycles", "")
 
-    def test_set_input_sample_do_not_use_rejects_empty_biosample_accession(self):
+    def test_set_input_samples_do_not_use_by_identifier_rejects_empty_value(self):
         with (
             open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="biosample_accession must not be empty"),
+            pytest.raises(ValueError, match="identifier_value must not be empty"),
         ):
-            set_input_sample_do_not_use(conn, biosample_accession="")
+            set_input_samples_do_not_use_by_identifier(conn, "biosample_accession", "")
 
 
 class TestSetInputSampleDoNotUse(_UpdatesTestBase):
@@ -1017,55 +1039,89 @@ class TestSetInputSampleDoNotUse(_UpdatesTestBase):
         with open_db(self.db_path) as conn:
             self.assertEqual(self._do_not_use(conn, ins_idx), 0)
 
-    def test_set_input_sample_do_not_use_by_biosample_sets_all_matches(self):
-        # Two distinct input_samples sharing one biosample_accession are
-        # both flagged when keyed by that accession.
-        with open_db(self.db_path) as conn:
-            ins1, _ = _helpers.seed_committed_sample_chain(
-                conn, self.plate_idx, self.project_idx, self.run_idx, "S1", "A1"
-            )
-            ins2, _ = _helpers.seed_committed_sample_chain(
-                conn, self.plate_idx, self.project_idx, self.run_idx, "S2", "A2"
-            )
-            conn.execute(
-                "UPDATE input_sample SET biosample_accession = 'SAMN_SHARED' "
-                "WHERE input_sample_idx IN (?, ?)",
-                (ins1, ins2),
-            )
-            conn.commit()
+    def _seed_shared_identifier(self, identifier_kind: str) -> tuple[int, int, int]:
+        """Seed two samples sharing one identifier value plus an unrelated third.
 
+        Returns their input_sample_idxs; the shared value is "SHARED". Sample
+        names are prefixed by *identifier_kind* so several kinds can share a DB.
+        """
         with open_db(self.db_path) as conn:
-            set_input_sample_do_not_use(conn, biosample_accession="SAMN_SHARED")
-
-        with open_db(self.db_path) as conn:
-            self.assertEqual(
-                (self._do_not_use(conn, ins1), self._do_not_use(conn, ins2)), (1, 1)
+            ins_idxs = tuple(
+                _helpers.seed_committed_sample_chain(
+                    conn,
+                    self.plate_idx,
+                    self.project_idx,
+                    self.run_idx,
+                    f"{identifier_kind}.{suffix}",
+                    suffix,
+                )[0]
+                for suffix in ("A1", "A2", "A3")
             )
+            for ins_idx in ins_idxs[:2]:
+                set_input_sample_identifier(
+                    conn, identifier_kind, "SHARED", input_sample_idx=ins_idx
+                )
+        return ins_idxs
 
-    def test_set_input_sample_do_not_use_requires_exactly_one_key(self):
-        with open_db(self.db_path) as conn:
-            ins_idx, _ = _helpers.seed_committed_sample_chain(
-                conn, self.plate_idx, self.project_idx, self.run_idx, "S1", "A1"
-            )
+    def test_set_input_samples_do_not_use_by_identifier(self):
+        # Every input_sample carrying the value is flagged, for each kind
+        for identifier_kind in get_args(InputSampleIdentifierKind):
+            with self.subTest(identifier_kind=identifier_kind):
+                ins1, ins2, ins3 = self._seed_shared_identifier(identifier_kind)
 
-        # Neither key supplied
+                with open_db(self.db_path) as conn:
+                    returned = set_input_samples_do_not_use_by_identifier(
+                        conn, identifier_kind, "SHARED"
+                    )
+                    flags = [self._do_not_use(conn, i) for i in (ins1, ins2, ins3)]
+
+                self.assertEqual((returned, flags), ([ins1, ins2], [1, 1, 0]))
+
+    def test_set_input_samples_do_not_use_by_identifier_no_match(self):
+        self._seed_shared_identifier("matrix_tube_id")
         with (
             open_db(self.db_path) as conn,
             pytest.raises(
-                ValueError,
-                match="^Exactly one of input_sample_idx or biosample_accession must be supplied$",  # noqa: E501
+                ValueError, match="^No input_sample matches matrix_tube_id 'NOPE'$"
             ),
         ):
-            set_input_sample_do_not_use(conn)
+            set_input_samples_do_not_use_by_identifier(conn, "matrix_tube_id", "NOPE")
 
-        # Both keys supplied
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="Exactly one of"),
-        ):
-            set_input_sample_do_not_use(
-                conn, input_sample_idx=ins_idx, biosample_accession="SAMN001"
+    def test_set_input_samples_do_not_use_by_identifier_unknown_kind(self):
+        # Each non-identifier column is refused even when a row would match it,
+        # including input_sample_idx, which the single-sample setter keys on
+        ins1, _, _ = self._seed_shared_identifier("matrix_tube_id")
+        non_identifiers = {"sample_name": "S1", "input_sample_idx": str(ins1)}
+        for kind, kind_value in non_identifiers.items():
+            with (
+                self.subTest(kind=kind),
+                open_db(self.db_path) as conn,
+                pytest.raises(ValueError, match="Unsupported input_sample identifier"),
+            ):
+                set_input_samples_do_not_use_by_identifier(
+                    conn,
+                    kind,  # type: ignore[arg-type]
+                    kind_value,
+                )
+        with open_db(self.db_path) as conn:
+            flag = self._do_not_use(conn, ins1)
+        self.assertEqual(flag, 0)
+
+    def test_set_input_samples_do_not_use_by_identifier_audit(self):
+        # One change_log row per affected input_sample
+        ins1, ins2, _ = self._seed_shared_identifier("biosample_export_entity_id")
+        with open_db(self.db_path) as conn:
+            set_input_samples_do_not_use_by_identifier(
+                conn, "biosample_export_entity_id", "SHARED", reason="dup"
             )
+            log_rows = _read_change_log(conn)
+
+        do_not_use_rows = [row for row in log_rows if row[2] == DB_COL_DO_NOT_USE]
+        expected = [
+            (TABLE_INPUT_SAMPLE, ins1, DB_COL_DO_NOT_USE, "0", "1", "dup"),
+            (TABLE_INPUT_SAMPLE, ins2, DB_COL_DO_NOT_USE, "0", "1", "dup"),
+        ]
+        self.assertEqual(do_not_use_rows, expected)
 
     def test_set_input_sample_do_not_use_no_match(self):
         with (
@@ -1256,27 +1312,6 @@ class TestSetPacbioSampleRunDetails(_UpdatesTestBase):
                 conn, pacbio_sample_idx=999, movie_context_id="m84"
             )
 
-    def test_set_pacbio_sample_run_details_requires_one_identifier(self):
-        ps_idx = self._seed_one()
-        expected_msg = (
-            "^Exactly one of sample_name or pacbio_sample_idx must be supplied$"
-        )
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match=expected_msg),
-        ):
-            set_pacbio_sample_run_details(conn, movie_context_id="m84")
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match=expected_msg),
-        ):
-            set_pacbio_sample_run_details(
-                conn,
-                sample_name="S1",
-                pacbio_sample_idx=ps_idx,
-                movie_context_id="m84",
-            )
-
     def test_set_pacbio_sample_run_details_requires_a_field(self):
         ps_idx = self._seed_one()
         with (
@@ -1459,8 +1494,8 @@ class TestWhitespaceHandling(_UpdatesTestBase):
             "illumina_value": lambda c: set_illumina_run_setting(
                 c, "override_cycles", "  "
             ),
-            "do_not_use_key": lambda c: set_input_sample_do_not_use(
-                c, biosample_accession="  "
+            "do_not_use_key": lambda c: set_input_samples_do_not_use_by_identifier(
+                c, "biosample_accession", "  "
             ),
             "pacbio_key": lambda c: set_pacbio_sample_run_details(
                 c, sample_name="  ", movie_context_id="m84"
@@ -1519,6 +1554,44 @@ class TestSetterArgumentChecks(_UpdatesTestBase):
             tube_ids = cur.fetchall()
         self.assertEqual(tube_ids, [("PENDING",)])
 
+    def test__require_exactly_one_key_via_setters(self):
+        # Each keyed setter refuses neither key and both keys, naming its own
+        # keys; key values are never looked up, so none need exist
+        setters = {
+            "set_input_sample_identifier": (
+                partial(
+                    set_input_sample_identifier,
+                    identifier_kind="biosample_accession",
+                    value="SAMN001",
+                ),
+                "sample_name or input_sample_idx",
+                {"sample_name": "S1", "input_sample_idx": 1},
+            ),
+            "set_project_identifier": (
+                partial(
+                    set_project_identifier,
+                    identifier_kind="bioproject_accession",
+                    value="PRJNA005",
+                ),
+                "project_name or external_project_id or project_idx",
+                {"project_name": "proj1", "project_idx": 1},
+            ),
+            "set_pacbio_sample_run_details": (
+                partial(set_pacbio_sample_run_details, movie_context_id="m84"),
+                "sample_name or pacbio_sample_idx",
+                {"sample_name": "S1", "pacbio_sample_idx": 1},
+            ),
+        }
+        for setter_name, (setter, key_names, both_keys) in setters.items():
+            expected_msg = f"^Exactly one of {key_names} must be supplied$"
+            for keys in ({}, both_keys):
+                with (
+                    self.subTest(setter=setter_name, keys=keys),
+                    open_db(self.db_path) as conn,
+                    pytest.raises(ValueError, match=expected_msg),
+                ):
+                    setter(conn, **keys)
+
     def test_update_lane_blank_reason_with_no_matching_rows(self):
         # reason is checked even when no row would be logged
         with (
@@ -1564,13 +1637,15 @@ class TestSetterArgumentChecks(_UpdatesTestBase):
             stored = cur.fetchall()
         self.assertEqual(stored, [("Y151;I10",)])
 
-    def test_set_input_sample_do_not_use_strips_biosample_accession(self):
+    def test_set_input_samples_do_not_use_by_identifier_strips_value(self):
         with open_db(self.db_path) as conn:
             self._seed_sample_and_runs(conn)
             set_input_sample_identifier(
                 conn, "biosample_accession", "SAMN1", sample_name="S1"
             )
-            set_input_sample_do_not_use(conn, biosample_accession=" SAMN1\u200b")
+            set_input_samples_do_not_use_by_identifier(
+                conn, "biosample_accession", " SAMN1\u200b"
+            )
             cur = conn.execute("SELECT do_not_use FROM input_sample")
             flags = cur.fetchall()
         self.assertEqual(flags, [(1,)])

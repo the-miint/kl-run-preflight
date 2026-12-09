@@ -7,6 +7,7 @@ read and edited independently of the Python code.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import warnings
 from itertools import groupby
@@ -70,7 +71,12 @@ from .constants import (
     COL_VOL_EXTRACTED_ELUTION,
     COL_WELL_ID_96,
     CONTEXT_TYPE_MAP,
+    DB_COL_INPUT_SAMPLE_IDX,
     DO_NOT_USE_TOKEN,
+    ERR_CATEGORY_INVARIANT,
+    ERR_CATEGORY_MISSING_IDENTIFIER,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
     FIELD_ASSAY,
     FIELD_DATE,
     FIELD_DESCRIPTION,
@@ -82,6 +88,15 @@ from .constants import (
     FIELD_SHEET_TYPE,
     FIELD_SHEET_VERSION,
     IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NONSTANDARD_WITH_PROJECT,
+    LABEL_STANDARD_NO_PROJECT,
+    LOCATOR_FIELD_INPUT_SAMPLE_IDX,
+    LOCATOR_FIELD_PLATE,
+    LOCATOR_FIELD_RUN,
+    LOCATOR_KEY_VALUE_SEPARATOR,
+    LOCATOR_SEPARATOR,
     PLATFORM_ILLUMINA,
     InputSampleIdentifierKind,
     PlatformSpecificSampleKind,
@@ -96,6 +111,14 @@ from .constants import (
     SECTION_SAMPLE_CONTEXT,
     SECTION_SETTINGS,
     SHEET_TYPE_AMPLICON,
+)
+
+# Leading idx field of an input-sample locator; the rest is checked by rebuilding
+_LOCATOR_IDX_PATTERN = re.compile(
+    "^"
+    + re.escape(LOCATOR_FIELD_INPUT_SAMPLE_IDX + LOCATOR_KEY_VALUE_SEPARATOR)
+    + "([0-9]+)"
+    + re.escape(LOCATOR_SEPARATOR)
 )
 
 # ---------------------------------------------------------------------------
@@ -233,6 +256,53 @@ def get_single_run_idx(conn: sqlite3.Connection) -> int:
     return run_idxs[0]
 
 
+class _RunProjectRow(NamedTuple):
+    """One project in a run; each field is the project column it holds."""
+
+    project_idx: int
+    project_name: str
+    external_project_id: str | None
+    bioproject_accession: str | None
+    study_export_entity_id: str | None
+
+
+def _fetch_run_projects(
+    conn: sqlite3.Connection,
+    run_idx: int,
+) -> list[_RunProjectRow]:
+    """Return each project in *run_idx* with its name and external IDs.
+
+    Both the primary plate project and any per-sample (secondary) project
+    are in scope, sorted by project_name.
+    """
+    # Select the row's fields by name, so the SELECT cannot drift from them
+    project_cols = ", ".join(f"p.{field}" for field in _RunProjectRow._fields)
+
+    # Primary projects: reachable via input_plate.primary_project_idx.
+    # Secondary projects: reachable via input_sample.project_idx.
+    cur = conn.execute(
+        f"""
+        SELECT DISTINCT {project_cols}
+        FROM project p
+        JOIN input_plate ip ON ip.primary_project_idx = p.project_idx
+        JOIN input_sample ins ON ins.input_plate_idx = ip.input_plate_idx
+        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.run_idx = ?
+        UNION
+        SELECT DISTINCT {project_cols}
+        FROM project p
+        JOIN input_sample ins ON ins.project_idx = p.project_idx
+        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.run_idx = ?
+        ORDER BY project_name
+        """,
+        (run_idx, run_idx),
+    )
+    raw_rows = cur.fetchall()
+    project_rows = [_RunProjectRow._make(row) for row in raw_rows]
+    return project_rows
+
+
 def get_run_projects(
     conn: sqlite3.Connection,
     run_idx: int,
@@ -243,27 +313,9 @@ def get_run_projects(
     project are in scope, sorted by project_name. external_project_id
     is None for a reachable project that has none set.
     """
-    # Primary projects: reachable via input_plate.primary_project_idx.
-    # Secondary projects: reachable via input_sample.project_idx.
-    cur = conn.execute(
-        """
-        SELECT DISTINCT p.project_name, p.external_project_id
-        FROM project p
-        JOIN input_plate ip ON ip.primary_project_idx = p.project_idx
-        JOIN input_sample ins ON ins.input_plate_idx = ip.input_plate_idx
-        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
-        WHERE cs.run_idx = ?
-        UNION
-        SELECT DISTINCT p.project_name, p.external_project_id
-        FROM project p
-        JOIN input_sample ins ON ins.project_idx = p.project_idx
-        JOIN compression_sample cs ON cs.input_sample_idx = ins.input_sample_idx
-        WHERE cs.run_idx = ?
-        ORDER BY project_name
-        """,
-        (run_idx, run_idx),
-    )
-    return cur.fetchall()
+    project_rows = _fetch_run_projects(conn, run_idx)
+    run_projects = [(row.project_name, row.external_project_id) for row in project_rows]
+    return run_projects
 
 
 class PreflightDataFacts(NamedTuple):
@@ -339,6 +391,73 @@ def get_projects_missing_external_id(
         for name, external_project_id in get_run_projects(conn, run_idx)
         if external_project_id is None
     ]
+
+
+def require_named_input_samples(
+    conn: sqlite3.Connection, *, include_do_not_use: bool
+) -> None:
+    """Raise unless every prep in the run has an effective sample name.
+
+    A prep's effective name is its own sample_name when set, else its input
+    sample's sample_name; a blank effective name counts as missing. An input
+    sample is reported when any of its preps lacks an effective name. Preps
+    whose effective do_not_use flag is set are ignored unless
+    *include_do_not_use* is True.
+
+    Raises:
+        ValueError: If the database does not hold exactly one processing
+            run, or if any prep in scope lacks an effective name; the
+            message names each such prep's input_sample_idx.
+    """
+    run_idx = get_single_run_idx(conn)
+    do_not_use_filter = _do_not_use_filter(include_do_not_use, "psn.")
+
+    # Collect each input sample with a prep whose effective name is NULL or blank
+    cur = conn.execute(
+        f"""
+        SELECT DISTINCT cs.input_sample_idx
+        FROM prepped_sample_name psn
+        JOIN prepped_sample prs
+            ON prs.prepped_sample_idx = psn.prepped_sample_idx
+        JOIN compression_sample cs
+            ON prs.compression_sample_idx = cs.compression_sample_idx
+        WHERE cs.run_idx = ?
+        AND NULLIF(psn.sample_name, '') IS NULL
+        {do_not_use_filter}
+        ORDER BY cs.input_sample_idx
+        """,
+        (run_idx,),
+    )
+    nameless_rows = cur.fetchall()
+    offenders = [(idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME) for (idx,) in nameless_rows]
+    raise_violations(
+        ERR_CATEGORY_MISSING_SAMPLE_NAME, offenders, DB_COL_INPUT_SAMPLE_IDX
+    )
+
+
+def require_compressed_input_samples(conn: sqlite3.Connection) -> None:
+    """Raise unless every input sample has a compression_sample row.
+
+    Raises:
+        ValueError: If any input sample is not on a compression plate; the
+            message names each such input_sample_idx.
+    """
+    # Collect each input sample that no compression_sample row places
+    cur = conn.execute(
+        """
+        SELECT ins.input_sample_idx
+        FROM input_sample ins
+        LEFT JOIN compression_sample cs
+            ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.compression_sample_idx IS NULL
+        ORDER BY ins.input_sample_idx
+        """
+    )
+    unplaced_rows = cur.fetchall()
+    offenders = [(idx, LABEL_NO_COMPRESSION_SAMPLE) for (idx,) in unplaced_rows]
+    raise_violations(
+        ERR_CATEGORY_UNPLACED_INPUT_SAMPLE, offenders, DB_COL_INPUT_SAMPLE_IDX
+    )
 
 
 def get_legacy_format_idx(cur, sheet_type: str, sheet_version: int) -> int | None:
@@ -602,6 +721,27 @@ def lookup_input_samples_by_name(
     return matches
 
 
+def lookup_input_sample_by_idx(
+    cur, input_sample_idx: int, identifier_kind: InputSampleIdentifierKind
+) -> tuple[int, str | None] | None:
+    """Return (input_sample_idx, <identifier_kind>) for one input_sample, or None.
+
+    Raises:
+        ValueError: If *identifier_kind* is not an input_sample identifier.
+    """
+    # identifier_kind is interpolated into SQL, so it must be a known column
+    require_literal_member(
+        identifier_kind, InputSampleIdentifierKind, "input_sample identifier"
+    )
+    cur.execute(
+        f"SELECT input_sample_idx, {identifier_kind} "
+        "FROM input_sample WHERE input_sample_idx = ?",
+        (input_sample_idx,),
+    )
+    match = cur.fetchone()
+    return match
+
+
 def _do_not_use_filter(include_do_not_use: bool, alias: str = "") -> str:
     """Return an ``AND <alias>do_not_use = 0`` SQL clause, or ``""``.
 
@@ -619,7 +759,7 @@ def get_input_sample_project_info(
     conn: sqlite3.Connection,
     *,
     include_do_not_use: bool = False,
-) -> list[tuple[str, str | None, bool]]:
+) -> list[tuple[str | None, str | None, bool]]:
     """Return distinct (sample_name, external_project_id, is_control) rows.
 
     Resolves the sole processing_run via get_single_run_idx and returns
@@ -628,6 +768,7 @@ def get_input_sample_project_info(
     plates yield a single row. external_project_id is that of the sample's
     effective project (its own project, or the plate's primary project for
     controls); is_control is True when input_sample.project_idx is NULL.
+    sample_name is None for a sample with no name.
 
     Unless *include_do_not_use* is True, prep rows whose effective
     do_not_use flag is set are dropped before the collapse, so a sample
@@ -666,7 +807,7 @@ def get_input_sample_project_info(
 def lookup_project_by_key(
     cur,
     key_col: ProjectLookupKey,
-    key_value: str,
+    key_value: str | int,
     identifier_kind: ProjectIdentifierKind,
 ) -> tuple[int, str | None] | None:
     """Return (project_idx, <identifier_kind>) for the project where key_col = key_value.
@@ -680,8 +821,10 @@ def lookup_project_by_key(
         identifier_kind: The identifier column whose value the row carries.
 
     Returns:
-        tuple[int, str | None] | None: The matching row, or None if no
-        project matches.
+        tuple[int, str | None] | None: None if no project matches; otherwise
+        (project_idx, current_value), where project_idx identifies the
+        matched project and current_value is the value stored in its
+        *identifier_kind* column (or None when that identifier is unset).
 
     Raises:
         ValueError: If *key_col* is not a supported lookup column, or if
@@ -849,6 +992,39 @@ class ProjectIdentifiers(NamedTuple):
     study_export_entity_id: str | None
 
 
+class ProjectIdentity(NamedTuple):
+    """One project's idx, name, and external identifiers."""
+
+    project_idx: int
+    project_name: str
+    identifiers: ProjectIdentifiers
+
+
+def get_project_identities(conn: sqlite3.Connection) -> dict[int, ProjectIdentity]:
+    """Return the identity of every project in the run, keyed by project_idx.
+
+    Both the primary plate project and any per-sample (secondary) project
+    are in scope. Raises ValueError unless the database holds exactly one
+    processing run.
+    """
+    run_idx = get_single_run_idx(conn)
+    project_rows = _fetch_run_projects(conn, run_idx)
+
+    # ENA study accessions are not stored
+    identities = {
+        row.project_idx: ProjectIdentity(
+            row.project_idx,
+            row.project_name,
+            ProjectIdentifiers(
+                row.bioproject_accession, None, row.study_export_entity_id
+            ),  # same-pattern-ok: one-line
+            # record build; a shared helper would obscure it
+        )
+        for row in project_rows
+    }
+    return identities
+
+
 class PlatformSampleInfo(NamedTuple):
     """Identity info and platform-specific columns for one platform sample row.
 
@@ -868,23 +1044,16 @@ class PlatformSampleInfo(NamedTuple):
     kind_row: IlluminaSampleRow | PacbioSampleRow | AmpliconSampleRow
 
 
-# Error categories and per-row labels for invariant/identifier violations.
-ERR_CATEGORY_INVARIANT = "control / project_idx invariant violation"
-ERR_CATEGORY_MISSING_IDENTIFIER = "missing required identifier"
-LABEL_STANDARD_NO_PROJECT = "standard sample_type with NULL project_idx"
-LABEL_NONSTANDARD_WITH_PROJECT = "non-standard sample_type with non-NULL project_idx"
-
-
-def _raise_violations(
+def raise_violations(
     category: str,
-    offenders: list[tuple[int, str]],
+    offenders: list[tuple[int | str, str]],
     idx_col_name: str,
 ) -> None:
     """Raise ValueError summarizing per-row violations, if any.
 
-    Each offender is (sample_idx, label) describing what is wrong on that
-    row; *idx_col_name* names the sample-idx column for the message. No-op
-    when *offenders* is empty.
+    Each offender is (row_id, label) describing what is wrong on that row;
+    *idx_col_name* names the row-id column for the message. No-op when
+    *offenders* is empty.
     """
     if not offenders:
         return
@@ -893,13 +1062,24 @@ def _raise_violations(
 
 
 class _SampleIdentity(NamedTuple):
-    """One prepped sample's type, own project, and entity identifiers."""
+    """One prepped sample's input sample and that sample's place in the run.
 
+    effective_do_not_use is True when every prep this identity stands for has
+    its effective do_not_use flag set.
+    """
+
+    input_sample_idx: int
+    sample_name: str | None
     sample_type: str
     own_project_idx: int | None
     biosample: InputSampleIdentifiers
+    primary_project_idx: int
     primary_project: ProjectIdentifiers
+    secondary_project_idxs: tuple[int, ...]
     secondary_projects: tuple[ProjectIdentifiers, ...]
+    plate_name: str
+    experiment_name: str
+    effective_do_not_use: bool
 
 
 def _fetch_sample_identities(
@@ -919,11 +1099,17 @@ def _fetch_sample_identities(
         f"""
         SELECT
             psn.prepped_sample_idx,
+            ins.input_sample_idx,
+            ins.sample_name,
             st.name,
             ins.project_idx,
             ins.biosample_accession,
             ins.biosample_export_entity_id,
             ins.matrix_tube_id,
+            ip.plate_name,
+            pr.experiment_name,
+            psn.do_not_use,
+            psp.project_idx,
             primary_proj.bioproject_accession,
             primary_proj.study_export_entity_id,
             secondary_proj.project_idx,
@@ -934,6 +1120,8 @@ def _fetch_sample_identities(
             ON prs.prepped_sample_idx = psn.prepped_sample_idx
         JOIN compression_sample cs
             ON prs.compression_sample_idx = cs.compression_sample_idx
+        JOIN processing_run pr
+            ON pr.run_idx = cs.run_idx
         JOIN input_sample ins
             ON cs.input_sample_idx = ins.input_sample_idx
         JOIN sample_type st
@@ -964,11 +1152,17 @@ def _fetch_sample_identities(
         group_rows = list(group)
         (
             _,
+            input_sample_idx,
+            sample_name,
             sample_type,
             own_project_idx,
             biosample_accession,
             biosample_export_entity_id,
             matrix_tube_id,
+            plate_name,
+            experiment_name,
+            prep_do_not_use,
+            primary_project_idx,
             primary_bioproject_accession,
             primary_study_export_entity_id,
             *_,
@@ -980,16 +1174,34 @@ def _fetch_sample_identities(
             primary_bioproject_accession, None, primary_study_export_entity_id
         )
 
-        # Each row with a secondary project contributes one project record
+        # Each row with a secondary project contributes its idx and identifiers
+        secondary_rows = [
+            (project_idx, bioproject, export_id)
+            for *_, project_idx, bioproject, export_id in group_rows
+            if project_idx is not None
+        ]
+        secondary_project_idxs = tuple(
+            project_idx for project_idx, _, _ in secondary_rows
+        )
         secondary_projects = tuple(
             ProjectIdentifiers(bioproject, None, export_id)  # same-pattern-ok: one-line
             # record build; a shared helper would obscure it
-            for *_, project_idx, bioproject, export_id in group_rows
-            if project_idx is not None
+            for _, bioproject, export_id in secondary_rows
         )
 
         identities[prepped_sample_idx] = _SampleIdentity(
-            sample_type, own_project_idx, biosample, primary_project, secondary_projects
+            input_sample_idx,
+            sample_name,
+            sample_type,
+            own_project_idx,
+            biosample,
+            primary_project_idx,
+            primary_project,
+            secondary_project_idxs,
+            secondary_projects,
+            plate_name,
+            experiment_name,
+            bool(prep_do_not_use),
         )
     return identities
 
@@ -1012,6 +1224,61 @@ def _unidentified_entities(identity: _SampleIdentity) -> list[str]:
         if not all(_is_identified(record) for record in records)
     ]
     return unidentified
+
+
+def _invariant_violation(identity: _SampleIdentity) -> str | None:
+    """Return the label of the control / project_idx pairing a sample violates, or None.
+
+    A standard sample must have a project of its own; any other sample type
+    must not.
+    """
+    is_standard = identity.sample_type == SAMPLE_TYPE_STANDARD
+    has_project = identity.own_project_idx is not None
+    if is_standard and not has_project:
+        return LABEL_STANDARD_NO_PROJECT
+    if not is_standard and has_project:
+        return LABEL_NONSTANDARD_WITH_PROJECT
+    return None
+
+
+def _build_input_sample_locator(identity: _SampleIdentity) -> str:
+    """Return the locator naming *identity*'s input sample in this preflight."""
+    fields = (
+        (LOCATOR_FIELD_INPUT_SAMPLE_IDX, identity.input_sample_idx),
+        (LOCATOR_FIELD_RUN, identity.experiment_name),
+        (LOCATOR_FIELD_PLATE, identity.plate_name),
+    )
+    locator = LOCATOR_SEPARATOR.join(
+        f"{name}{LOCATOR_KEY_VALUE_SEPARATOR}{value}" for name, value in fields
+    )
+    return locator
+
+
+def _identities_by_input_sample(
+    conn: sqlite3.Connection, *, include_do_not_use: bool
+) -> dict[int, _SampleIdentity]:
+    """Return one identity per input sample in the run, keyed and ordered by idx.
+
+    Raises ValueError unless the database holds exactly one processing run.
+    """
+    run_idx = get_single_run_idx(conn)
+    prep_identities = _fetch_sample_identities(
+        conn, run_idx, include_do_not_use=include_do_not_use
+    )
+
+    # Keep one identity per input sample; every field but effective_do_not_use
+    # is input-sample-level, and that one holds only if every prep is flagged
+    by_input_sample: dict[int, _SampleIdentity] = {}
+    for identity in prep_identities.values():
+        kept = by_input_sample.get(identity.input_sample_idx)
+        if kept is None:
+            kept = identity
+        else:
+            all_flagged = kept.effective_do_not_use and identity.effective_do_not_use
+            kept = kept._replace(effective_do_not_use=all_flagged)
+        by_input_sample[identity.input_sample_idx] = kept
+    ordered_identities = dict(sorted(by_input_sample.items()))
+    return ordered_identities
 
 
 def _get_platform_specific_sample_info(
@@ -1065,13 +1332,9 @@ def _get_platform_specific_sample_info(
         identity = identities[prepped_sample_idx]
 
         # Enforce control / project_idx pairing before reading identifiers
-        is_standard = identity.sample_type == SAMPLE_TYPE_STANDARD
-        has_project = identity.own_project_idx is not None
-        if is_standard and not has_project:
-            invariant_offenders.append((sample_idx, LABEL_STANDARD_NO_PROJECT))
-            continue
-        if not is_standard and has_project:
-            invariant_offenders.append((sample_idx, LABEL_NONSTANDARD_WITH_PROJECT))
+        violation = _invariant_violation(identity)
+        if violation is not None:
+            invariant_offenders.append((sample_idx, violation))
             continue
 
         # Record each entity carrying none of its identifiers for the report
@@ -1092,11 +1355,111 @@ def _get_platform_specific_sample_info(
         )
 
     # Invariant violations indicate corrupt data
-    _raise_violations(ERR_CATEGORY_INVARIANT, invariant_offenders, names.idx_col)
-    _raise_violations(
+    raise_violations(ERR_CATEGORY_INVARIANT, invariant_offenders, names.idx_col)
+    raise_violations(
         ERR_CATEGORY_MISSING_IDENTIFIER, identifier_offenders, names.idx_col
     )
     return results
+
+
+class InputSampleIdentity(NamedTuple):
+    """One input sample's identity within the run.
+
+    primary_project_idx is the sample's own project, or the plate's primary
+    project for a control; secondary_project_idxs lists the plate's other
+    projects for a control on a shared plate, ordered by project name, and is
+    otherwise empty. effective_do_not_use is True when the sample's own
+    do_not_use flag is set or every one of its preps is flagged. locator is an
+    opaque string naming this sample in this preflight; store it as is. It is
+    meant only to tell samples apart within one preflight; to know which
+    preflight to resolve it against, a consumer must store the preflight's
+    SHA-256 with it.
+    """
+
+    input_sample_idx: int
+    sample_name: str | None
+    sample_type: str
+    biosample: InputSampleIdentifiers
+    primary_project_idx: int
+    secondary_project_idxs: tuple[int, ...]
+    effective_do_not_use: bool
+    locator: str
+
+
+def get_input_sample_identities(
+    conn: sqlite3.Connection, *, include_do_not_use: bool = False
+) -> list[InputSampleIdentity]:
+    """Return the identity of each input sample in the run, ordered by idx.
+
+    Unless *include_do_not_use* is True, a sample is excluded when its own
+    do_not_use flag is set or when every one of its preps is flagged. A
+    sample missing identifiers is still returned.
+
+    Raises:
+        ValueError: If the database does not hold exactly one processing
+            run, or if the control / project_idx pairing is violated.
+    """
+    by_input_sample = _identities_by_input_sample(
+        conn, include_do_not_use=include_do_not_use
+    )
+
+    # Invariant violations indicate corrupt data
+    invariant_offenders = [
+        (input_sample_idx, violation)
+        for input_sample_idx, identity in by_input_sample.items()
+        if (violation := _invariant_violation(identity)) is not None
+    ]
+    raise_violations(
+        ERR_CATEGORY_INVARIANT, invariant_offenders, DB_COL_INPUT_SAMPLE_IDX
+    )
+
+    # Build the public record, with its locator, for each sample in idx order
+    identities = [
+        InputSampleIdentity(
+            input_sample_idx,
+            identity.sample_name,
+            identity.sample_type,
+            identity.biosample,
+            identity.primary_project_idx,
+            identity.secondary_project_idxs,
+            identity.effective_do_not_use,
+            _build_input_sample_locator(identity),
+        )
+        for input_sample_idx, identity in by_input_sample.items()
+    ]
+    return identities
+
+
+def get_input_sample_idx_by_locator(conn: sqlite3.Connection, locator: str) -> int:
+    """Return the input_sample_idx that *locator* names in this preflight.
+
+    A sample flagged do-not-use still resolves.
+
+    Raises:
+        ValueError: If *locator* cannot be parsed, names no input sample in
+            the run, or does not match this preflight's run and plate names.
+    """
+    # Read the idx from the locator's leading field
+    match = _LOCATOR_IDX_PATTERN.match(locator)
+    if match is None:
+        raise ValueError(f"Unparseable input_sample locator: {locator!r}")
+    input_sample_idx = int(match.group(1))
+
+    # Find that sample among all of the run's samples, flagged ones included
+    by_input_sample = _identities_by_input_sample(conn, include_do_not_use=True)
+    identity = by_input_sample.get(input_sample_idx)
+    if identity is None:
+        raise ValueError(
+            f"No input_sample in this preflight matches locator {locator!r}"
+        )
+
+    # The locator must be exactly the one this preflight builds for the sample
+    expected_locator = _build_input_sample_locator(identity)
+    if locator != expected_locator:
+        raise ValueError(
+            f"Locator {locator!r} does not match this preflight's {expected_locator!r}"
+        )
+    return input_sample_idx
 
 
 def get_illumina_sample_info(
@@ -1149,12 +1512,13 @@ class KatharoseqSampleInfo(NamedTuple):
 
     Keyed by input_sample (a control is a plate-level input_sample, not a
     prepped_sample). ``number_of_cells`` is the known input for the
-    read-count-vs-cells curve KatharoSeq fits.
+    read-count-vs-cells curve KatharoSeq fits; serial dilutions can make it
+    fractional.
     """
 
     input_sample_idx: int
-    sample_name: str
-    number_of_cells: int | None
+    sample_name: str | None
+    number_of_cells: float | None
     rack_id: str | None
 
 
@@ -1162,7 +1526,7 @@ def add_katharoseq_sample(
     conn: sqlite3.Connection,
     input_sample_idx: int,
     *,
-    number_of_cells: int | None,
+    number_of_cells: float | None,
     rack_id: str | None = None,
 ) -> None:
     """Record the KatharoSeq titration facts for one control input_sample.
@@ -1209,15 +1573,15 @@ def get_illumina_sample_rows(
     conn: sqlite3.Connection,
     *,
     include_do_not_use: bool = False,
-) -> list[tuple[int, int | None, str, str, str, str]]:
+) -> list[tuple[int, int | None, str, str, str, str | None]]:
     """Return per-illumina_sample data tuples for the sole processing run.
 
     Each tuple is (illumina_sample_idx, lane, i7_sequence, i5_sequence,
     project_name, sample_name), ordered by illumina_sample_idx.
     sample_name follows the legacy rule: prepped_sample.sample_name when
-    populated for a replicate, else input_sample.sample_name. Rows whose
-    effective do_not_use flag is set are excluded unless
-    *include_do_not_use* is True.
+    populated for a replicate, else input_sample.sample_name, and None when
+    neither is set. Rows whose effective do_not_use flag is set are
+    excluded unless *include_do_not_use* is True.
 
     Raises:
         ValueError: If *conn* lacks exactly one processing run.

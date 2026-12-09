@@ -35,6 +35,11 @@ but the run-level configuration is Illumina.
 
 - Controls have NULL `project_id` on `input_sample`; they inherit project
   association via `input_plate`
+- A native load refuses a database holding an input sample that is not on a
+  compression plate because this could confuse the control secondary project
+  inferences, associating a control with a project that was part of the
+  extraction but never made it into the sequencing. No real cases like this are
+  anticipated to take place, so `ValueError` is raised if any is detected.
 - `prepped_sample.sample_name` is NULL when identical to
   `input_sample.sample_name`; populated only for replicates
 - `run_id` column in reconstruction views is a filter column excluded from
@@ -92,8 +97,9 @@ implementation.
       never written; persisting an edit takes an explicit `save_db_file`.
     - Internally: confirm the DB holds exactly one `processing_run` (raises
       `ValueError` if zero or multiple), reject any project with a NULL
-      `external_project_id`, then `reconstruct.reconstruct_omnibus` → write the
-      text to file.
+      `external_project_id`, reject any sample with no sample name, then
+      `reconstruct.reconstruct_omnibus` (which rejects a blank `orig_name`) →
+      write the text to file.
 
 3) Round-trip a legacy omnibus file through SQLite format (used only for
    testing):

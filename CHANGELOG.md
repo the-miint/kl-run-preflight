@@ -15,6 +15,35 @@ until the first release is tagged.
 
 ### Added
 
+- **`get_input_sample_identities` lists the run's input samples with a
+  locator**: each `InputSampleIdentity` carries the sample's
+  `input_sample_idx`, `sample_name`, `sample_type`, biosample identifiers,
+  `primary_project_idx`, `secondary_project_idxs`, `effective_do_not_use`, and
+  an opaque `locator` string. `effective_do_not_use` is True when the sample's
+  own `do_not_use` flag is set or every one of its preps is flagged; such a
+  sample is excluded unless `include_do_not_use=True`. A sample
+  missing identifiers is returned rather than refused; a control /
+  `project_idx` pairing violation still raises `ValueError`.
+
+- **`get_input_sample_idx_by_locator` resolves a stored locator**: it returns
+  the `input_sample_idx` the locator names, including for a sample flagged
+  do-not-use, and raises `ValueError` if the locator cannot be parsed, names no
+  input sample in the run, or does not match this preflight's run and plate
+  names.
+
+- **`get_project_identities` lists the run's projects keyed by
+  `project_idx`**: each `ProjectIdentity` carries the project's
+  `project_idx`, `project_name`, and `identifiers` (a `ProjectIdentifiers`).
+  Its scope is every primary and per-sample project in the run, and a project
+  with no identifier set is returned rather than refused.
+
+- **`set_input_samples_do_not_use_by_identifier` flags input samples by any
+  identifier**: given an identifier kind (`biosample_accession`,
+  `biosample_export_entity_id`, or `matrix_tube_id`) and a value, it sets or
+  clears `do_not_use` on every input sample carrying that value and returns
+  their `input_sample_idx` values. Identifiers are not unique, so one call can
+  affect several input samples; a value matching none raises `ValueError`.
+
 - **Identity values must be clean** (schema patch `004`): a CHECK on each
   identity column of `project` and `input_sample` rejects a value that is
   empty or has surrounding whitespace or invisible characters (every Unicode
@@ -200,10 +229,11 @@ until the first release is tagged.
   `prepped_sample` (two-state per-replicate override: set = exclude this
   replicate, NULL = inherit the input flag), populated at legacy ingest by
   detecting a `.donotuse.` dot-delimited token (case-insensitive) in sample
-  names. Settable for native runs via `set_input_sample_do_not_use` (by index
-  or biosample accession, the latter flagging all matches in one transaction;
-  `value=False` clears the flag) and `set_prepped_sample_do_not_use`
-  (`value=True` flags, `value=None` clears to inherit; `False` is rejected).
+  names. Settable for native runs via `set_input_sample_do_not_use` (by index;
+  `value=False` clears the flag), `set_input_samples_do_not_use_by_identifier`
+  (every input sample carrying an identifier value, in one transaction), and
+  `set_prepped_sample_do_not_use` (`value=True` flags, `value=None` clears to
+  inherit; `False` is rejected).
   Sample fetchers (`get_illumina_sample_rows`, `get_illumina_sample_info`,
   `get_input_sample_project_info`) and the forward writers
   (`save_bclconvert_v1_csv`, `save_legacy_sample_id_map_csv`) exclude flagged
@@ -261,6 +291,29 @@ until the first release is tagged.
   values — while asserting `contains_replicates` in four spellings.
 
 ### Changed
+
+- **Native loads refuse an input sample that is not on a compression plate**:
+  `load_db_bytes`, `load_db_file`, and `load_file` on a SQLite file raise
+  `ValueError`, naming each `input_sample_idx`, when an input sample has no
+  `compression_sample` row. Legacy loads never produce one.
+
+- **`set_input_sample_identifier` can be keyed by `input_sample_idx`**: the
+  caller supplies exactly one of `sample_name` (matched through the effective
+  sample name, as before) or the new `input_sample_idx`, and neither or both
+  raises `ValueError`. Existing calls passing `sample_name=` behave as before,
+  except that the no-match and ambiguous error messages now name the key
+  `sample_name` rather than `Sample_Name`.
+
+- **`set_project_identifier` can be keyed by `project_idx`**: the caller
+  supplies exactly one of `project_name`, `external_project_id`, or the new
+  `project_idx`, and none or more than one raises `ValueError`. Existing calls
+  behave as before, except that the error for a missing or extra key now names
+  all three keys.
+
+- **Breaking: `set_input_sample_do_not_use` affects exactly one input
+  sample**: it takes only `input_sample_idx` (positionally or by keyword) and
+  no longer accepts `biosample_accession=`. To flag every input sample sharing
+  an identifier, use `set_input_samples_do_not_use_by_identifier`.
 
 - **Breaking: the sample-info readers return identifiers grouped per
   entity.** `PlatformSampleInfo` from `get_illumina_sample_info`,
@@ -530,6 +583,30 @@ until the first release is tagged.
   the detached-load change. The alias delegates, so behaviour is identical.
 
 ### Fixed
+
+- `KatharoseqSampleInfo.number_of_cells` and the `number_of_cells` parameter
+  of `add_katharoseq_sample` are now annotated `float | None`, matching the
+  REAL column; `get_katharoseq_sample_info` already returned floats, and a
+  serial dilution can give a fractional count.
+
+- `KatharoseqSampleInfo.sample_name`, the `sample_name` element of
+  `get_input_sample_project_info` rows, and the `sample_name` element of
+  `get_illumina_sample_rows` rows are now annotated `str | None`, matching the
+  nullable `input_sample.sample_name` column; each already returned None for a
+  sample identified only by another identifier.
+
+- `save_legacy_csv` and `save_legacy_sample_id_map_csv` raise `ValueError`,
+  naming each `input_sample_idx`, when any prepped sample in the run has a
+  missing or blank sample name. The omnibus CSV previously wrote a `Sample_ID`
+  of `None` beside an empty `Sample_Name`, and the map wrote an empty name.
+  `save_legacy_csv` checks do-not-use samples too, since it writes them; the
+  map skips them unless `include_do_not_use=True`. `save_bclconvert_v1_csv`
+  still writes an empty `Sample_Name` cell.
+
+- `save_legacy_csv` raises `ValueError` instead of writing a sheet with a
+  blank `orig_name` (which would happen if a replicate or amplicon row's input
+  sample had no name of its own); the written sheet then failed to load. The
+  error names each affected `prepped_sample_idx`.
 
 - `set_prepped_sample_do_not_use` no longer stores an explicit "not flagged"
   value for `0`; `update_lane` rejects a lane that is not a positive integer;

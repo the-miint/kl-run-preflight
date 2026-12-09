@@ -340,11 +340,12 @@ def seed_committed_sample_chain(
     plate_idx: int,
     project_idx: int | None,
     run_idx: int,
-    sample_name: str,
+    sample_name: str | None,
     well: str,
     *,
     sample_type_name: str = "standard",
     prs_name: str | None = None,
+    biosample_accession: str | None = None,
 ) -> tuple[int, int]:
     """Seed a sample chain and commit; return (input_sample_idx, prepped_sample_idx)."""
     ins_idx, _cs_idx, prs_idx = seed_sample_chain(
@@ -356,6 +357,7 @@ def seed_committed_sample_chain(
         sample_type_name=sample_type_name,
         well=well,
         prs_name=prs_name,
+        biosample_accession=biosample_accession,
     )
     conn.commit()
     return ins_idx, prs_idx
@@ -470,14 +472,16 @@ def seed_input_sample(
     plate_idx: int,
     project_idx: int | None,
     *,
-    sample_name: str = "sample1",
+    sample_name: str | None = "sample1",
     sample_type_name: str = "standard",
+    biosample_accession: str | None = None,
 ) -> int:
     """Insert one input_sample row; return input_sample_idx.
 
     Controls are seeded by passing ``project_idx=None`` together with a
     control *sample_type_name* (``extraction_blank`` or
-    ``katharoseq_cells_positive_control``).
+    ``katharoseq_cells_positive_control``). A nameless sample needs
+    *biosample_accession* (or another identifier) to satisfy the schema.
     """
     cur = conn.cursor()
     cur.execute(
@@ -487,9 +491,10 @@ def seed_input_sample(
     (st_idx,) = cur.fetchone()
     cur.execute(
         "INSERT INTO input_sample "
-        "(sample_name, input_plate_idx, project_idx, sample_type_idx) "
-        "VALUES (?, ?, ?, ?)",
-        (sample_name, plate_idx, project_idx, st_idx),
+        "(sample_name, input_plate_idx, project_idx, sample_type_idx, "
+        "biosample_accession) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (sample_name, plate_idx, project_idx, st_idx, biosample_accession),
     )
     return cur.lastrowid
 
@@ -536,10 +541,11 @@ def seed_sample_chain(
     project_idx: int | None,
     run_idx: int,
     *,
-    sample_name: str = "sample1",
+    sample_name: str | None = "sample1",
     sample_type_name: str = "standard",
     well: str = "A1",
     prs_name: str | None = None,
+    biosample_accession: str | None = None,
 ) -> tuple[int, int, int]:
     """Insert input_sample + compression_sample + prepped_sample.
 
@@ -553,10 +559,40 @@ def seed_sample_chain(
         project_idx,
         sample_name=sample_name,
         sample_type_name=sample_type_name,
+        biosample_accession=biosample_accession,
     )
     cs_idx = seed_compression_sample(conn, run_idx, ins_idx, well=well)
     prs_idx = seed_prepped_sample(conn, cs_idx, well=well, sample_name=prs_name)
     return ins_idx, cs_idx, prs_idx
+
+
+def expected_violation_message(
+    category: str, id_col: str, offenders: list[tuple[int | str, str]]
+) -> str:
+    """Return the message raise_violations gives for *offenders* under *category*.
+
+    Each offender is (row_id, label); *id_col* names the row-id column.
+    """
+    items = ", ".join(f"{id_col}={row_id} ({label})" for row_id, label in offenders)
+    message = f"{category}: {items}"
+    return message
+
+
+def make_input_sample_biosample_only(
+    conn: sqlite3.Connection, prepped_sample_idx: int, accession: str
+) -> None:
+    """Null the sample_name of *prepped_sample_idx*'s input sample, giving it
+    *accession* as its biosample accession; do not commit."""
+    conn.execute(
+        "UPDATE input_sample SET sample_name = NULL, "
+        "biosample_accession = ? "
+        "WHERE input_sample_idx = ("
+        "    SELECT cs.input_sample_idx FROM prepped_sample prs "
+        "    JOIN compression_sample cs "
+        "      ON prs.compression_sample_idx = cs.compression_sample_idx "
+        "    WHERE prs.prepped_sample_idx = ?)",
+        (accession, prepped_sample_idx),
+    )
 
 
 def seed_illumina_sample(

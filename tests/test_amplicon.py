@@ -114,8 +114,40 @@ class TestKatharoseq(unittest.TestCase):
         with open_db(self.db_path) as conn:
             self.assertEqual(
                 get_katharoseq_sample_info(conn),
-                [KatharoseqSampleInfo(ins, "kath1", 7000, "R1")],
+                [KatharoseqSampleInfo(ins, "kath1", 7000.0, "R1")],
             )
+
+    def test_get_katharoseq_sample_info_nameless(self):
+        # A control identified only by its biosample accession has no name
+        with open_db(self.db_path) as conn:
+            proj = seed_project(conn, bioproject_accession="PRJNA1")
+            plate = seed_plate(conn, proj)
+            ins = seed_input_sample(
+                conn,
+                plate,
+                None,
+                sample_name=None,
+                sample_type_name="katharoseq_cells_positive_control",
+                biosample_accession="SAMN001",
+            )
+            add_katharoseq_sample(conn, ins, number_of_cells=7000, rack_id="R1")
+            conn.commit()
+            infos = get_katharoseq_sample_info(conn)
+
+        expected = [KatharoseqSampleInfo(ins, None, 7000.0, "R1")]
+        self.assertEqual(infos, expected)
+
+    def test_add_katharoseq_sample_fractional_cells(self):
+        # A serial dilution's fractional cell count round-trips unchanged
+        with open_db(self.db_path) as conn:
+            (ins,) = self._seed_katharoseq_controls(conn, ["kath1"])
+            add_katharoseq_sample(conn, ins, number_of_cells=7000.5, rack_id="R1")
+            conn.commit()
+
+        with open_db(self.db_path) as conn:
+            infos = get_katharoseq_sample_info(conn)
+        expected = [KatharoseqSampleInfo(ins, "kath1", 7000.5, "R1")]
+        self.assertEqual(infos, expected)
 
     def test_add_katharoseq_sample_raise_rack_id_type_err(self):
         with open_db(self.db_path) as conn:
@@ -147,8 +179,8 @@ class TestKatharoseq(unittest.TestCase):
             conn.commit()
             infos = get_katharoseq_sample_info(conn)
         expected = [
-            KatharoseqSampleInfo(kath_idxs[0], "kath1", 10, "R1"),
-            KatharoseqSampleInfo(kath_idxs[1], "kath2", 20, None),
+            KatharoseqSampleInfo(kath_idxs[0], "kath1", 10.0, "R1"),
+            KatharoseqSampleInfo(kath_idxs[1], "kath2", 20.0, None),
         ]
         self.assertEqual(infos, expected)
 

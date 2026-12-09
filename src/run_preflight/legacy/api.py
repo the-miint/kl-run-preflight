@@ -21,6 +21,7 @@ from ..db import (
     get_section_formats,
     get_single_run_idx,
     populate_db,
+    require_named_input_samples,
 )
 from ..file_io import atomic_write, load_db_bytes, save_db_file
 from .parser import parse_amplicon_prep, parse_omnibus_text, read_omnibus_text
@@ -59,7 +60,8 @@ def load_file(path: str, patches_dir: Path | None = None) -> sqlite3.Connection:
     Raises:
         FileNotFoundError: If *path* does not exist.
         ValueError: If the file is detected as legacy CSV but fails
-            parsing or validation.
+            parsing or validation, or is a SQLite database holding an
+            input sample that is not on a compression plate.
         sqlite3.DatabaseError: If the file carries the SQLite header but
             is truncated or otherwise unreadable.
         SchemaVersionTooNewError: If the file is a SQLite database whose
@@ -161,7 +163,8 @@ def save_legacy_csv(conn: sqlite3.Connection, csv_path: str) -> None:
             or if any project reachable from the run has NULL
             external_project_id (legacy CSVs require a QiitaID column
             value for every project, so such a DB cannot be losslessly
-            reconstructed).
+            reconstructed), or if any sample has no sample name, or if the
+            sheet carries orig_name and any of those values would be blank.
     """
     # Confirm exactly one processing run before reconstructing
     run_idx = get_single_run_idx(conn)
@@ -175,6 +178,9 @@ def save_legacy_csv(conn: sqlite3.Connection, csv_path: str) -> None:
             f"{missing} have NULL external_project_id "
             "(legacy CSVs require a QiitaID for every project)"
         )
+
+    # Legacy CSV's Sample_Name column has no NULL representation either
+    require_named_input_samples(conn, include_do_not_use=True)
 
     csv_text = reconstruct_omnibus(conn, run_idx)
 
@@ -196,8 +202,9 @@ def save_legacy_sample_id_map_csv(
     is True.
 
     Raises:
-        ValueError: If *conn* lacks exactly one processing run, or has
-            no illumina_sample rows.
+        ValueError: If *conn* lacks exactly one processing run, has no
+            illumina_sample rows, or has a prepped sample in the run, within
+            the *include_do_not_use* scope, with a missing or blank name.
     """
     # Pull (illumina_sample_idx, sample_name) pairs from the run;
     # do_not_use-flagged samples are omitted unless the caller opts in.
@@ -207,6 +214,9 @@ def save_legacy_sample_id_map_csv(
     ]
     if not rows:
         raise ValueError("run has no illumina_sample rows; cannot write sample id map")
+
+    # The map's purpose is naming each sample, so a nameless one is refused
+    require_named_input_samples(conn, include_do_not_use=include_do_not_use)
 
     # Format the CSV text in a DB-free path, then write it out
     output = io.StringIO()

@@ -201,8 +201,8 @@ InputSampleIdentifierKind = Literal[
 
 # Alternative lookup keys a setter accepts, of which a caller supplies exactly
 # one; each member is the lookup key's name.
-ProjectLookupKey = Literal["project_name", "external_project_id"]
-InputSampleLookupKey = Literal["input_sample_idx", "biosample_accession"]
+ProjectLookupKey = Literal["project_name", "external_project_id", "project_idx"]
+InputSampleIdentifierLookupKey = Literal["sample_name", "input_sample_idx"]
 PacbioSampleLookupKey = Literal["sample_name", "pacbio_sample_idx"]
 
 # Invisible characters stripped from a value's ends alongside whitespace: every
@@ -288,6 +288,25 @@ DB_COL_TELLSEQ_SAMPLE_IDX = "tellseq_sample_idx"
 DB_COL_PACBIO_SAMPLE_IDX = "pacbio_sample_idx"
 DB_COL_RUN_IDX = "run_idx"
 DB_COL_PROJECT_IDX = "project_idx"
+
+# Field names and separators of the input-sample locator
+LOCATOR_FIELD_INPUT_SAMPLE_IDX = "input_sample_idx"
+LOCATOR_FIELD_RUN = "run"
+LOCATOR_FIELD_PLATE = "plate"
+LOCATOR_SEPARATOR = ";"
+LOCATOR_KEY_VALUE_SEPARATOR = "="
+
+# Error categories and per-row labels for reported data violations
+ERR_CATEGORY_INVARIANT = "control / project_idx invariant violation"
+ERR_CATEGORY_MISSING_IDENTIFIER = "missing required identifier"
+ERR_CATEGORY_MISSING_ORIG_NAME = "missing orig_name"
+ERR_CATEGORY_MISSING_SAMPLE_NAME = "missing sample name"
+ERR_CATEGORY_UNPLACED_INPUT_SAMPLE = "input sample not on the compression plate"
+LABEL_STANDARD_NO_PROJECT = "standard sample_type with NULL project_idx"
+LABEL_NONSTANDARD_WITH_PROJECT = "non-standard sample_type with non-NULL project_idx"
+LABEL_NO_EFFECTIVE_SAMPLE_NAME = "no effective sample name"
+LABEL_NO_INPUT_SAMPLE_NAME = "input sample has no sample name"
+LABEL_NO_COMPRESSION_SAMPLE = "no compression_sample row"
 
 
 # ---------------------------------------------------------------------------

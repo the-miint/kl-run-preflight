@@ -17,7 +17,15 @@ from run_preflight import (
     save_legacy_sample_id_map_csv,
     set_input_sample_do_not_use,
 )
-from run_preflight.constants import COL_QIITA_ID, COL_SAMPLE_PROJECT, IN_MEMORY_PATH
+from run_preflight.constants import (
+    COL_QIITA_ID,
+    COL_SAMPLE_PROJECT,
+    ERR_CATEGORY_MISSING_ORIG_NAME,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    IN_MEMORY_PATH,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NO_INPUT_SAMPLE_NAME,
+)
 from run_preflight.legacy import LegacyExtraColumnWarning
 from run_preflight.legacy.roundtrip import roundtrip_via_api
 from run_preflight.legacy.validate import _check_qiita_ids, validate_sections
@@ -27,6 +35,7 @@ from ._helpers import open_db
 
 DATA_DIR = Path(__file__).parent / "data" / "legacy"
 GOOD_CSV = DATA_DIR / "good_pacbio_metagv11.csv"
+REPLICATES_CSV = DATA_DIR / "good_test1_Skin_replicates_15459_novaseq.csv"
 
 
 class TestLoadLegacyCsvText(unittest.TestCase):
@@ -508,6 +517,98 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
             "illumina_sample_idx,Sample_Name\n1,S1\n2,S2\n",
         )
 
+    def _assert_nameless_err(self, writer) -> None:
+        """Assert *writer* refuses a run holding one nameless sample, unwritten."""
+        project_idx, plate_idx, run_idx = self._seed_illumina_run()
+        ins_idx, _, prs_idx = _helpers.seed_sample_chain(
+            self.conn,
+            plate_idx,
+            project_idx,
+            run_idx,
+            sample_name=None,
+            biosample_accession="SAMN001",
+        )
+        _helpers.seed_illumina_sample(self.conn, prs_idx)
+        self.conn.commit()
+
+        expected_message = _helpers.expected_violation_message(
+            ERR_CATEGORY_MISSING_SAMPLE_NAME,
+            "input_sample_idx",
+            [(ins_idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME)],
+        )
+        self._assert_refused(self.conn, writer, expected_message)
+
+    def _assert_refused(self, conn, writer, expected_message: str) -> None:
+        """Assert *writer* raises *expected_message* on *conn* and writes nothing."""
+        with self.assertRaises(ValueError) as ctx:
+            writer(conn, str(self.out_path))
+
+        actual = (str(ctx.exception), self.out_path.exists())
+        expected = (expected_message, False)
+        self.assertEqual(actual, expected)
+
+    def test_save_legacy_csv_nameless_err(self):
+        # The omnibus CSV cannot represent a sample that has no name
+        self._assert_nameless_err(save_legacy_csv)
+
+    def test_save_legacy_csv_missing_orig_name_err(self):
+        # A replicated input sample with no name of its own would write a
+        # blank orig_name on each replicate row, though each replicate is named
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", LegacyExtraColumnWarning)
+            conn = load_legacy_csv(str(REPLICATES_CSV))
+        try:
+            replicate_rows = conn.execute(
+                "SELECT prs.prepped_sample_idx FROM prepped_sample prs "
+                "JOIN compression_sample cs "
+                "  ON prs.compression_sample_idx = cs.compression_sample_idx "
+                "WHERE cs.input_sample_idx = 1 ORDER BY prs.prepped_sample_idx"
+            ).fetchall()
+            replicate_idxs = [idx for (idx,) in replicate_rows]
+            # The case under test needs an input sample with several replicates
+            self.assertEqual(len(replicate_idxs), 2)
+            _helpers.make_input_sample_biosample_only(
+                conn, replicate_idxs[0], "SAMN00000001"
+            )
+
+            expected_message = _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_ORIG_NAME,
+                "prepped_sample_idx",
+                [(idx, LABEL_NO_INPUT_SAMPLE_NAME) for idx in replicate_idxs],
+            )
+            self._assert_refused(conn, save_legacy_csv, expected_message)
+        finally:
+            conn.close()
+
+    def test_save_legacy_sample_id_map_csv_nameless_err(self):
+        # The map cannot represent a sample that has no name
+        self._assert_nameless_err(save_legacy_sample_id_map_csv)
+
+    def test_save_legacy_sample_id_map_csv_excludes_flagged_nameless(self):
+        # A flagged nameless sample is excluded by default, so it blocks nothing
+        project_idx, plate_idx, run_idx = self._seed_illumina_run()
+        _, _, prs1 = _helpers.seed_sample_chain(
+            self.conn, plate_idx, project_idx, run_idx, sample_name="S1", well="A1"
+        )
+        ins2, _, prs2 = _helpers.seed_sample_chain(
+            self.conn,
+            plate_idx,
+            project_idx,
+            run_idx,
+            sample_name=None,
+            well="A2",
+            biosample_accession="SAMN002",
+        )
+        _helpers.seed_illumina_sample(self.conn, prs1)
+        _helpers.seed_illumina_sample(self.conn, prs2)
+        self.conn.commit()
+        set_input_sample_do_not_use(self.conn, ins2)
+
+        save_legacy_sample_id_map_csv(self.conn, str(self.out_path))
+
+        expected = "illumina_sample_idx,Sample_Name\n1,S1\n"
+        self.assertEqual(self.out_path.read_text(), expected)
+
     def test_save_legacy_sample_id_map_csv_replicates(self):
         # Replicates: prepped_sample.sample_name populated, so the per-
         # replicate alias appears as Sample_Name instead of orig_name
@@ -571,15 +672,17 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         self.assertEqual(self.out_path.read_text(), expected)
 
     def test_save_legacy_sample_id_map_csv_no_illumina_samples(self):
-        # A run with no illumina_sample rows must raise ValueError
+        # A run with no illumina_sample rows must raise ValueError, reported
+        # ahead of its nameless sample, which the map would never write
         project_idx, plate_idx, run_idx = self._seed_illumina_run()
         _helpers.seed_sample_chain(
             self.conn,
             plate_idx,
             project_idx,
             run_idx,
-            sample_name="S1",
+            sample_name=None,
             well="A1",
+            biosample_accession="SAMN001",
         )
         self.conn.commit()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -15,36 +16,47 @@ import pytest
 
 from run_preflight.constants import (
     EMP_515F_PRIMER,
+    ERR_CATEGORY_INVARIANT,
+    ERR_CATEGORY_MISSING_IDENTIFIER,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
     IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NONSTANDARD_WITH_PROJECT,
+    LABEL_STANDARD_NO_PROJECT,
     PLATFORM_ILLUMINA,
     SECTION_DATA,
     PlatformSpecificSampleKind,
 )
 from run_preflight.db import (
-    ERR_CATEGORY_INVARIANT,
-    ERR_CATEGORY_MISSING_IDENTIFIER,
-    LABEL_NONSTANDARD_WITH_PROJECT,
-    LABEL_STANDARD_NO_PROJECT,
     AmpliconSampleRow,
     IlluminaSampleRow,
     InputSampleIdentifiers,
+    InputSampleIdentity,
     PacbioSampleRow,
     PlatformSampleInfo,
     PreflightDataFacts,
     ProjectIdentifiers,
+    ProjectIdentity,
     _barcodes_are_rc_for_primer,
     _has_do_not_use_token,
     create_db,
     get_amplicon_sample_info,
     get_illumina_sample_info,
     get_illumina_sample_rows,
+    get_input_sample_identities,
+    get_input_sample_idx_by_locator,
     get_input_sample_project_info,
     get_pacbio_sample_info,
     get_preflight_data_facts,
+    get_project_identities,
     get_projects_missing_external_id,
     get_run_projects,
     get_view_columns,
     lookup_project_by_key,
+    require_compressed_input_samples,
+    require_named_input_samples,
     sample_kind_names,
 )
 from run_preflight.legacy.api import load_legacy_csv
@@ -54,6 +66,7 @@ from run_preflight.updates import (
     set_input_sample_identifier,
     set_project_identifier,
     set_pacbio_sample_run_details,
+    set_prepped_sample_do_not_use,
 )
 
 from . import _helpers
@@ -724,7 +737,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: illumina_sample_idx={ils_idx} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "biosample")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_multiple_biosample_identifiers(self):
@@ -744,9 +761,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils1} (biosample), "
-            f"illumina_sample_idx={ils2} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils1, "biosample"), (ils2, "biosample")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_own_project_identifier(self):
@@ -768,8 +787,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (primary_project)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "primary_project")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_primary_project_identifier_for_control(
@@ -797,8 +819,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (primary_project)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "primary_project")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_secondary_project_identifier_for_control(
@@ -833,8 +858,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (secondary_projects)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "secondary_projects")],
+            ),
         )
 
     def test_get_illumina_sample_info_invariant_standard_null_project(self):
@@ -857,7 +885,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_INVARIANT}: illumina_sample_idx={ils_idx} ({LABEL_STANDARD_NO_PROJECT})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "illumina_sample_idx",
+                [(ils_idx, LABEL_STANDARD_NO_PROJECT)],
+            ),
         )
 
     def test_get_illumina_sample_info_invariant_control_with_project(self):
@@ -880,7 +912,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_INVARIANT}: illumina_sample_idx={ils_idx} ({LABEL_NONSTANDARD_WITH_PROJECT})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "illumina_sample_idx",
+                [(ils_idx, LABEL_NONSTANDARD_WITH_PROJECT)],
+            ),
         )
 
 
@@ -930,6 +966,128 @@ class TestGetProjectsMissingExternalId(unittest.TestCase):
             conn.commit()
             missing = get_projects_missing_external_id(conn, run)
         self.assertEqual(missing, ["proj_secondary_no_qid"])
+
+
+class TestRequireNamedInputSamples(unittest.TestCase):
+    """Tests for db.require_named_input_samples."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_require_named_input_samples(self):
+        # A named sample and a replicate named only at the prep level both pass
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            _helpers.seed_committed_sample_chain(
+                conn,
+                plate,
+                proj1,
+                run,
+                None,
+                "A2",
+                prs_name="R1.r1",
+                biosample_accession="SAMN002",
+            )
+            result = require_named_input_samples(conn, include_do_not_use=True)
+
+        self.assertIsNone(result)
+
+    def test_require_named_input_samples_raise_nameless_err(self):
+        # Every nameless sample is listed in one error; a blank replicate name
+        # counts as nameless even though its input sample is named
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            ins2, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A2", biosample_accession="SAMN002"
+            )
+            ins3, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A3", biosample_accession="SAMN003"
+            )
+            ins4, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S4", "A4", prs_name=""
+            )
+            with self.assertRaises(ValueError) as ctx:
+                require_named_input_samples(conn, include_do_not_use=False)
+
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_MISSING_SAMPLE_NAME,
+            "input_sample_idx",
+            [(idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME) for idx in (ins2, ins3, ins4)],
+        )
+        self.assertEqual(str(ctx.exception), expected)
+
+    def test_require_named_input_samples_do_not_use(self):
+        # A flagged nameless sample is ignored unless flagged samples are included
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            ins1, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, None, "A1", biosample_accession="SAMN001"
+            )
+            set_input_sample_do_not_use(conn, ins1)
+            default_result = require_named_input_samples(conn, include_do_not_use=False)
+            with self.assertRaises(ValueError) as ctx:
+                require_named_input_samples(conn, include_do_not_use=True)
+
+        actual = (default_result, str(ctx.exception))
+        expected = (
+            None,
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_SAMPLE_NAME,
+                "input_sample_idx",
+                [(ins1, LABEL_NO_EFFECTIVE_SAMPLE_NAME)],
+            ),
+        )
+        self.assertEqual(actual, expected)
+
+
+class TestRequireCompressedInputSamples(unittest.TestCase):
+    """Tests for db.require_compressed_input_samples."""
+
+    def setUp(self):
+        self.conn = create_db(IN_MEMORY_PATH)
+        self.project_idx, self.plate_idx, self.run_idx = _helpers.seed_run_skeleton(
+            self.conn
+        )
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_require_compressed_input_samples(self):
+        # Every input sample on the compression plate passes
+        _helpers.seed_sample_chain(
+            self.conn, self.plate_idx, self.project_idx, self.run_idx, well="A1"
+        )
+        result = require_compressed_input_samples(self.conn)
+        self.assertIsNone(result)
+
+    def test_require_compressed_input_samples_raise_uncompressed_err(self):
+        # Every input sample with no compression_sample row is listed in one error
+        _helpers.seed_sample_chain(
+            self.conn, self.plate_idx, self.project_idx, self.run_idx, well="A1"
+        )
+        unplaced = [
+            _helpers.seed_input_sample(
+                self.conn, self.plate_idx, self.project_idx, sample_name=name
+            )
+            for name in ("S2", "S3")
+        ]
+        with self.assertRaises(ValueError) as ctx:
+            require_compressed_input_samples(self.conn)
+
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+            "input_sample_idx",
+            [(idx, LABEL_NO_COMPRESSION_SAMPLE) for idx in unplaced],
+        )
+        self.assertEqual(str(ctx.exception), expected)
 
 
 class TestGetInputSampleProjectInfo(unittest.TestCase):
@@ -1042,6 +1200,302 @@ class TestGetRunProjects(unittest.TestCase):
             result = get_run_projects(conn, run_idx)
 
         self.assertEqual(result, [("proj_no_qid", None)])
+
+
+class TestGetProjectIdentities(unittest.TestCase):
+    """Tests for db.get_project_identities."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_get_project_identities(self):
+        # Primary project only
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(
+                proj1, "proj1", ProjectIdentifiers("PRJNA001", None, None)
+            )
+        }
+        self.assertEqual(result, expected)
+
+    def test_get_project_identities_primary_and_secondary(self):
+        # A per-sample project on the plate is in scope; a project reached by
+        # no sample in the run is not
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            proj2 = _helpers.seed_project(
+                conn, project_name="proj2", external_project_id="2"
+            )
+            _helpers.seed_project(
+                conn,
+                project_name="proj3",
+                external_project_id="3",
+                bioproject_accession="PRJNA003",
+            )
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            _helpers.seed_committed_sample_chain(conn, plate, proj2, run, "S2", "A2")
+            set_project_identifier(
+                conn, "study_export_entity_id", "E2", project_name="proj2"
+            )
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(
+                proj1, "proj1", ProjectIdentifiers("PRJNA001", None, None)
+            ),
+            proj2: ProjectIdentity(
+                proj2, "proj2", ProjectIdentifiers(None, None, "E2")
+            ),
+        }
+        self.assertEqual(result, expected)
+
+    def test_get_project_identities_no_identifier(self):
+        # A project carrying only external_project_id has no identifier set
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(
+                conn, primary_bioproject_accession=None
+            )
+            _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
+            result = get_project_identities(conn)
+
+        expected = {
+            proj1: ProjectIdentity(proj1, "proj1", ProjectIdentifiers(None, None, None))
+        }
+        self.assertEqual(result, expected)
+
+
+def _locator(input_sample_idx: int, run: str = "exp1", plate: str = "plate1") -> str:
+    """Build the locator the seeding helpers' defaults produce."""
+    return f"input_sample_idx={input_sample_idx};run={run};plate={plate}"
+
+
+class TestGetInputSampleIdentities(unittest.TestCase):
+    """Tests for db.get_input_sample_identities."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_get_input_sample_identities(self):
+        # A non-control on the primary project, one on a per-sample project
+        # with no biosample identifier (not an error here), and a control
+        # whose shared plate gives it a secondary project
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            proj2 = _helpers.seed_project(
+                conn, project_name="proj2", external_project_id="2"
+            )
+            ins1, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S1", "A1"
+            )
+            ins2, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj2, run, "S2", "A2"
+            )
+            ins3, _ = _helpers.seed_committed_sample_chain(
+                conn,
+                plate,
+                None,
+                run,
+                "blank1",
+                "A3",
+                sample_type_name="extraction_blank",
+            )
+            set_input_sample_identifier(
+                conn, "biosample_accession", "SAMN001", input_sample_idx=ins1
+            )
+            result = get_input_sample_identities(conn)
+
+        no_ids = InputSampleIdentifiers(None, None, None, None)
+        expected = [
+            InputSampleIdentity(
+                ins1,
+                "S1",
+                "standard",
+                InputSampleIdentifiers("SAMN001", None, None, None),
+                proj1,
+                (),
+                False,
+                _locator(ins1),
+            ),
+            InputSampleIdentity(
+                ins2, "S2", "standard", no_ids, proj2, (), False, _locator(ins2)
+            ),
+            InputSampleIdentity(
+                ins3,
+                "blank1",
+                "extraction_blank",
+                no_ids,
+                proj1,
+                (proj2,),
+                False,
+                _locator(ins3),
+            ),
+        ]
+        self.assertEqual(result, expected)
+
+    def test_get_input_sample_identities_collapses_replicates(self):
+        # Two preps of one input sample yield a single identity
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            ins1, cs1, _ = _helpers.seed_sample_chain(
+                conn, plate, proj1, run, sample_name="S1", prs_name="S1.r1"
+            )
+            _helpers.seed_prepped_sample(conn, cs1, well="A2", sample_name="S1.r2")
+            conn.commit()
+            result = get_input_sample_identities(conn)
+
+        no_ids = InputSampleIdentifiers(None, None, None, None)
+        expected = [
+            InputSampleIdentity(
+                ins1, "S1", "standard", no_ids, proj1, (), False, _locator(ins1)
+            )
+        ]
+        self.assertEqual(result, expected)
+
+    def test_get_input_sample_identities_do_not_use(self):
+        # S1 is excluded by its input-sample flag and S2 because its only prep
+        # is flagged; S3 keeps one unflagged prep and S4 is unflagged
+        with open_db(self.db_path) as conn:
+            proj1, plate, run = _seed_run_skeleton(conn)
+            ins1, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S1", "A1"
+            )
+            ins2, prs2 = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S2", "A2"
+            )
+            ins3, cs3, prs3 = _helpers.seed_sample_chain(
+                conn, plate, proj1, run, sample_name="S3", well="A3", prs_name="S3.r1"
+            )
+            _helpers.seed_prepped_sample(conn, cs3, well="A4", sample_name="S3.r2")
+            ins4, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S4", "A5"
+            )
+            conn.commit()
+            set_input_sample_do_not_use(conn, ins1)
+            set_prepped_sample_do_not_use(conn, prs2)
+            set_prepped_sample_do_not_use(conn, prs3)
+            default_result = get_input_sample_identities(conn)
+            full_result = get_input_sample_identities(conn, include_do_not_use=True)
+
+        # Only S1 and S2 are effectively do-not-use; the default call omits them
+        no_ids = InputSampleIdentifiers(None, None, None, None)
+        full_expected = [
+            InputSampleIdentity(
+                idx, name, "standard", no_ids, proj1, (), flagged, _locator(idx)
+            )
+            for idx, name, flagged in [
+                (ins1, "S1", True),
+                (ins2, "S2", True),
+                (ins3, "S3", False),
+                (ins4, "S4", False),
+            ]
+        ]
+        default_expected = full_expected[2:]
+        self.assertEqual(
+            (default_result, full_result), (default_expected, full_expected)
+        )
+
+    def test_get_input_sample_identities_invariant_violation(self):
+        # A standard sample with no project of its own violates the pairing
+        with open_db(self.db_path) as conn:
+            _, plate, run = _seed_run_skeleton(conn)
+            ins1, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, None, run, "bad1", "A1"
+            )
+            with self.assertRaises(ValueError) as ctx:
+                get_input_sample_identities(conn)
+
+        self.assertEqual(
+            str(ctx.exception),
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "input_sample_idx",
+                [(ins1, LABEL_STANDARD_NO_PROJECT)],
+            ),
+        )
+
+
+class TestGetInputSampleIdxByLocator(unittest.TestCase):
+    """Tests for db.get_input_sample_idx_by_locator."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "test.db")
+        conn = create_db(self.db_path)
+        proj1, plate, run = _seed_run_skeleton(conn)
+        self.ins1, _ = _helpers.seed_committed_sample_chain(
+            conn, plate, proj1, run, "S1", "A1"
+        )
+        self.ins2, _ = _helpers.seed_committed_sample_chain(
+            conn, plate, proj1, run, "S2", "A2"
+        )
+        conn.close()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_get_input_sample_idx_by_locator(self):
+        # Every locator the reader hands out resolves back to its sample
+        with open_db(self.db_path) as conn:
+            identities = get_input_sample_identities(conn)
+            result = [
+                get_input_sample_idx_by_locator(conn, i.locator) for i in identities
+            ]
+
+        self.assertEqual(result, [self.ins1, self.ins2])
+
+    def test_get_input_sample_idx_by_locator_do_not_use(self):
+        # A sample flagged do-not-use still resolves
+        with open_db(self.db_path) as conn:
+            set_input_sample_do_not_use(conn, self.ins1)
+            result = get_input_sample_idx_by_locator(conn, _locator(self.ins1))
+
+        self.assertEqual(result, self.ins1)
+
+    def test_get_input_sample_idx_by_locator_unparseable(self):
+        with open_db(self.db_path) as conn:
+            with pytest.raises(
+                ValueError, match="^Unparseable input_sample locator: 'garbage'$"
+            ):
+                get_input_sample_idx_by_locator(conn, "garbage")
+
+    def test_get_input_sample_idx_by_locator_missing(self):
+        locator = _locator(999)
+        with open_db(self.db_path) as conn:
+            with pytest.raises(
+                ValueError,
+                match=f"^No input_sample in this preflight matches locator {re.escape(repr(locator))}$",  # noqa: E501
+            ):
+                get_input_sample_idx_by_locator(conn, locator)
+
+    def test_get_input_sample_idx_by_locator_mismatch(self):
+        # The idx exists, but the run or plate name is not this preflight's
+        expected = _locator(self.ins1)
+        for locator in (
+            _locator(self.ins1, run="other"),
+            _locator(self.ins1, plate="other"),
+        ):
+            with self.subTest(locator=locator), open_db(self.db_path) as conn:
+                with pytest.raises(
+                    ValueError,
+                    match=f"^Locator {re.escape(repr(locator))} does not match this preflight's {re.escape(repr(expected))}$",  # noqa: E501
+                ):
+                    get_input_sample_idx_by_locator(conn, locator)
 
 
 class TestHasDoNotUseToken(unittest.TestCase):
@@ -1525,7 +1979,11 @@ class TestGetAmpliconSampleInfo(unittest.TestCase):
                 get_amplicon_sample_info(conn)
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: prepped_sample_idx={prs_idx} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "prepped_sample_idx",
+                [(prs_idx, "biosample")],
+            ),
         )
 
     def test_run_amplicon_sample_exposes_expected_columns(self):

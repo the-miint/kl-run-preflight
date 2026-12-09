@@ -4,6 +4,7 @@ bcl-convert v1 sample sheet writer."""
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 import tempfile
@@ -25,7 +26,12 @@ from run_preflight import (
     save_bclconvert_v1_csv,
     set_prepped_sample_do_not_use,
 )
-from run_preflight.constants import IN_MEMORY_PATH, SQLITE_MAGIC
+from run_preflight.constants import (
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+    IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    SQLITE_MAGIC,
+)
 from run_preflight.db import create_db
 from run_preflight.file_io import atomic_write
 from run_preflight.legacy import LegacyExtraColumnWarning
@@ -224,6 +230,26 @@ class TestLoadAndOutputDbBytes(unittest.TestCase):
             conn.close()
 
         with self.assertRaisesRegex(SchemaVersionTooNewError, r"exceeds latest patch"):
+            load_db_bytes(blob)
+
+    def test_load_db_bytes_rejects_uncompressed_input_sample(self):
+        # A preflight holding an input sample that never reached the
+        # compression plate is refused at load
+        conn = create_db(IN_MEMORY_PATH)
+        try:
+            project_idx, plate_idx, _ = _helpers.seed_run_skeleton(conn)
+            unplaced_idx = _helpers.seed_input_sample(conn, plate_idx, project_idx)
+            conn.commit()
+            blob = dump_db_bytes(conn)
+        finally:
+            conn.close()
+
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+            "input_sample_idx",
+            [(unplaced_idx, LABEL_NO_COMPRESSION_SAMPLE)],
+        )
+        with self.assertRaisesRegex(ValueError, f"^{re.escape(expected)}$"):
             load_db_bytes(blob)
 
     def test_dump_db_bytes_uncommitted_changes(self):
@@ -632,16 +658,7 @@ class TestSaveBclconvertV1Csv(unittest.TestCase):
         )
 
         # Promote sample 3 to biosample-only identity (sample_name = NULL)
-        self.conn.execute(
-            "UPDATE input_sample SET sample_name = NULL, "
-            "biosample_accession = 'SAMN00000003' "
-            "WHERE input_sample_idx = ("
-            "    SELECT cs.input_sample_idx FROM prepped_sample prs "
-            "    JOIN compression_sample cs "
-            "      ON prs.compression_sample_idx = cs.compression_sample_idx "
-            "    WHERE prs.prepped_sample_idx = ?)",
-            (prs3,),
-        )
+        _helpers.make_input_sample_biosample_only(self.conn, prs3, "SAMN00000003")
         _helpers.seed_illumina_sample(
             self.conn, prs1, i7_seq="ATCACGAT", i5_seq="CGATGTAC", lane=1
         )
