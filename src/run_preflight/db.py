@@ -391,9 +391,10 @@ def require_named_input_samples(
     """Raise unless every prep in the run has an effective sample name.
 
     A prep's effective name is its own sample_name when set, else its input
-    sample's sample_name. An input sample is reported when any of its preps
-    lacks an effective name. Preps whose effective do_not_use flag is set
-    are ignored unless *include_do_not_use* is True.
+    sample's sample_name; a blank effective name counts as missing. An input
+    sample is reported when any of its preps lacks an effective name. Preps
+    whose effective do_not_use flag is set are ignored unless
+    *include_do_not_use* is True.
 
     Raises:
         ValueError: If the database does not hold exactly one processing
@@ -403,7 +404,7 @@ def require_named_input_samples(
     run_idx = get_single_run_idx(conn)
     do_not_use_filter = _do_not_use_filter(include_do_not_use, "psn.")
 
-    # Collect each input sample with a prep whose effective name is NULL
+    # Collect each input sample with a prep whose effective name is NULL or blank
     cur = conn.execute(
         f"""
         SELECT DISTINCT cs.input_sample_idx
@@ -413,7 +414,7 @@ def require_named_input_samples(
         JOIN compression_sample cs
             ON prs.compression_sample_idx = cs.compression_sample_idx
         WHERE cs.run_idx = ?
-        AND psn.sample_name IS NULL
+        AND NULLIF(psn.sample_name, '') IS NULL
         {do_not_use_filter}
         ORDER BY cs.input_sample_idx
         """,
@@ -1344,7 +1345,10 @@ class InputSampleIdentity(NamedTuple):
     projects for a control on a shared plate, ordered by project name, and is
     otherwise empty. effective_do_not_use is True when the sample's own
     do_not_use flag is set or every one of its preps is flagged. locator is an
-    opaque string naming this sample in this preflight; store it as is.
+    opaque string naming this sample in this preflight; store it as is. It is
+    meant only to tell samples apart within one preflight; to know which
+    preflight to resolve it against, a consumer must store the preflight's
+    SHA-256 with it.
     """
 
     input_sample_idx: int

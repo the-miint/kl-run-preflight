@@ -972,7 +972,8 @@ class TestRequireNamedInputSamples(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_require_named_input_samples_raise_nameless_err(self):
-        # Every nameless sample is listed in one error
+        # Every nameless sample is listed in one error; a blank replicate name
+        # counts as nameless even though its input sample is named
         with open_db(self.db_path) as conn:
             proj1, plate, run = _seed_run_skeleton(conn)
             _helpers.seed_committed_sample_chain(conn, plate, proj1, run, "S1", "A1")
@@ -982,8 +983,12 @@ class TestRequireNamedInputSamples(unittest.TestCase):
             ins3, _ = _helpers.seed_committed_sample_chain(
                 conn, plate, proj1, run, None, "A3", biosample_accession="SAMN003"
             )
+            ins4, _ = _helpers.seed_committed_sample_chain(
+                conn, plate, proj1, run, "S4", "A4", prs_name=""
+            )
             with self.assertRaisesRegex(
-                ValueError, rf"\[{ins2}, {ins3}\] have no effective sample name"
+                ValueError,
+                rf"\[{ins2}, {ins3}, {ins4}\] have no effective sample name",
             ):
                 require_named_input_samples(conn, include_do_not_use=False)
 

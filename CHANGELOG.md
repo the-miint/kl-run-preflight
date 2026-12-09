@@ -591,11 +591,12 @@ until the first release is tagged.
   sample identified only by another identifier.
 
 - `save_legacy_csv` and `save_legacy_sample_id_map_csv` raise `ValueError`,
-  naming each `input_sample_idx`, when a sample they would write has no
-  sample name. The omnibus CSV previously wrote a `Sample_ID` of `None` beside
-  an empty `Sample_Name`, and the map wrote an empty name. The map checks only
-  the samples it writes, so a nameless sample excluded as do-not-use does not
-  block it; `save_bclconvert_v1_csv` still writes an empty `Sample_Name` cell.
+  naming each `input_sample_idx`, when any prepped sample in the run has a
+  missing or blank sample name. The omnibus CSV previously wrote a `Sample_ID`
+  of `None` beside an empty `Sample_Name`, and the map wrote an empty name.
+  `save_legacy_csv` checks do-not-use samples too, since it writes them; the
+  map skips them unless `include_do_not_use=True`. `save_bclconvert_v1_csv`
+  still writes an empty `Sample_Name` cell.
 
 - `set_prepped_sample_do_not_use` no longer stores an explicit "not flagged"
   value for `0`; `update_lane` rejects a lane that is not a positive integer;
