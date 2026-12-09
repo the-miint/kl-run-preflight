@@ -369,12 +369,12 @@ def _require_orig_names(
 
     # Report each prepped sample once, though a multi-lane sheet repeats it
     blank_keys = [
-        key
-        for key, row in zip(row_keys, rows)
-        if row[orig_name_pos] is None or row[orig_name_pos] == ""
+        key for key, row in zip(row_keys, rows) if row[orig_name_pos] in (None, "")
     ]
     offenders = [(key, LABEL_NO_INPUT_SAMPLE_NAME) for key in dict.fromkeys(blank_keys)]
-    raise_violations(ERR_CATEGORY_MISSING_ORIG_NAME, offenders, DB_COL_PREPPED_SAMPLE_IDX)
+    raise_violations(
+        ERR_CATEGORY_MISSING_ORIG_NAME, offenders, DB_COL_PREPPED_SAMPLE_IDX
+    )
 
 
 def _merge_extra_columns(

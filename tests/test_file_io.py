@@ -4,6 +4,7 @@ bcl-convert v1 sample sheet writer."""
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 import tempfile
@@ -25,7 +26,12 @@ from run_preflight import (
     save_bclconvert_v1_csv,
     set_prepped_sample_do_not_use,
 )
-from run_preflight.constants import IN_MEMORY_PATH, SQLITE_MAGIC
+from run_preflight.constants import (
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+    IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    SQLITE_MAGIC,
+)
 from run_preflight.db import create_db
 from run_preflight.file_io import atomic_write
 from run_preflight.legacy import LegacyExtraColumnWarning
@@ -238,9 +244,12 @@ class TestLoadAndOutputDbBytes(unittest.TestCase):
         finally:
             conn.close()
 
-        with self.assertRaisesRegex(
-            ValueError, rf"input_sample_idx={unplaced_idx} \(no compression_sample"
-        ):
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+            "input_sample_idx",
+            [(unplaced_idx, LABEL_NO_COMPRESSION_SAMPLE)],
+        )
+        with self.assertRaisesRegex(ValueError, f"^{re.escape(expected)}$"):
             load_db_bytes(blob)
 
     def test_dump_db_bytes_uncommitted_changes(self):

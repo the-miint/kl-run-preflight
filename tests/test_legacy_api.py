@@ -531,9 +531,10 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         _helpers.seed_illumina_sample(self.conn, prs_idx)
         self.conn.commit()
 
-        expected_message = (
-            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
-            f"input_sample_idx={ins_idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})"
+        expected_message = _helpers.expected_violation_message(
+            ERR_CATEGORY_MISSING_SAMPLE_NAME,
+            "input_sample_idx",
+            [(ins_idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME)],
         )
         self._assert_refused(self.conn, writer, expected_message)
 
@@ -564,15 +565,17 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
                 "WHERE cs.input_sample_idx = 1 ORDER BY prs.prepped_sample_idx"
             ).fetchall()
             replicate_idxs = [idx for (idx,) in replicate_rows]
+            # The case under test needs an input sample with several replicates
+            self.assertEqual(len(replicate_idxs), 2)
             _helpers.make_input_sample_biosample_only(
                 conn, replicate_idxs[0], "SAMN00000001"
             )
 
-            offenders = ", ".join(
-                f"prepped_sample_idx={idx} ({LABEL_NO_INPUT_SAMPLE_NAME})"
-                for idx in replicate_idxs
+            expected_message = _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_ORIG_NAME,
+                "prepped_sample_idx",
+                [(idx, LABEL_NO_INPUT_SAMPLE_NAME) for idx in replicate_idxs],
             )
-            expected_message = f"{ERR_CATEGORY_MISSING_ORIG_NAME}: {offenders}"
             self._assert_refused(conn, save_legacy_csv, expected_message)
         finally:
             conn.close()

@@ -566,6 +566,18 @@ def seed_sample_chain(
     return ins_idx, cs_idx, prs_idx
 
 
+def expected_violation_message(
+    category: str, id_col: str, offenders: list[tuple[int | str, str]]
+) -> str:
+    """Return the message raise_violations gives for *offenders* under *category*.
+
+    Each offender is (row_id, label); *id_col* names the row-id column.
+    """
+    items = ", ".join(f"{id_col}={row_id} ({label})" for row_id, label in offenders)
+    message = f"{category}: {items}"
+    return message
+
+
 def make_input_sample_biosample_only(
     conn: sqlite3.Connection, prepped_sample_idx: int, accession: str
 ) -> None:

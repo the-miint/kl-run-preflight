@@ -737,7 +737,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: illumina_sample_idx={ils_idx} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "biosample")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_multiple_biosample_identifiers(self):
@@ -757,9 +761,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils1} (biosample), "
-            f"illumina_sample_idx={ils2} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils1, "biosample"), (ils2, "biosample")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_own_project_identifier(self):
@@ -781,8 +787,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (primary_project)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "primary_project")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_primary_project_identifier_for_control(
@@ -810,8 +819,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (primary_project)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "primary_project")],
+            ),
         )
 
     def test_get_illumina_sample_info_missing_secondary_project_identifier_for_control(
@@ -846,8 +858,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: "
-            f"illumina_sample_idx={ils_idx} (secondary_projects)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "illumina_sample_idx",
+                [(ils_idx, "secondary_projects")],
+            ),
         )
 
     def test_get_illumina_sample_info_invariant_standard_null_project(self):
@@ -870,7 +885,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_INVARIANT}: illumina_sample_idx={ils_idx} ({LABEL_STANDARD_NO_PROJECT})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "illumina_sample_idx",
+                [(ils_idx, LABEL_STANDARD_NO_PROJECT)],
+            ),
         )
 
     def test_get_illumina_sample_info_invariant_control_with_project(self):
@@ -893,7 +912,11 @@ class TestGetIlluminaSampleInfo(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_INVARIANT}: illumina_sample_idx={ils_idx} ({LABEL_NONSTANDARD_WITH_PROJECT})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "illumina_sample_idx",
+                [(ils_idx, LABEL_NONSTANDARD_WITH_PROJECT)],
+            ),
         )
 
 
@@ -994,13 +1017,12 @@ class TestRequireNamedInputSamples(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 require_named_input_samples(conn, include_do_not_use=False)
 
-        offenders = ", ".join(
-            f"input_sample_idx={idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})"
-            for idx in (ins2, ins3, ins4)
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_MISSING_SAMPLE_NAME,
+            "input_sample_idx",
+            [(idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME) for idx in (ins2, ins3, ins4)],
         )
-        self.assertEqual(
-            str(ctx.exception), f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: {offenders}"
-        )
+        self.assertEqual(str(ctx.exception), expected)
 
     def test_require_named_input_samples_do_not_use(self):
         # A flagged nameless sample is ignored unless flagged samples are included
@@ -1017,8 +1039,11 @@ class TestRequireNamedInputSamples(unittest.TestCase):
         actual = (default_result, str(ctx.exception))
         expected = (
             None,
-            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
-            f"input_sample_idx={ins1} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_SAMPLE_NAME,
+                "input_sample_idx",
+                [(ins1, LABEL_NO_EFFECTIVE_SAMPLE_NAME)],
+            ),
         )
         self.assertEqual(actual, expected)
 
@@ -1057,13 +1082,12 @@ class TestRequireCompressedInputSamples(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             require_compressed_input_samples(self.conn)
 
-        offenders = ", ".join(
-            f"input_sample_idx={idx} ({LABEL_NO_COMPRESSION_SAMPLE})"
-            for idx in unplaced
+        expected = _helpers.expected_violation_message(
+            ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
+            "input_sample_idx",
+            [(idx, LABEL_NO_COMPRESSION_SAMPLE) for idx in unplaced],
         )
-        self.assertEqual(
-            str(ctx.exception), f"{ERR_CATEGORY_UNPLACED_INPUT_SAMPLE}: {offenders}"
-        )
+        self.assertEqual(str(ctx.exception), expected)
 
 
 class TestGetInputSampleProjectInfo(unittest.TestCase):
@@ -1398,7 +1422,11 @@ class TestGetInputSampleIdentities(unittest.TestCase):
 
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_INVARIANT}: input_sample_idx={ins1} ({LABEL_STANDARD_NO_PROJECT})",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_INVARIANT,
+                "input_sample_idx",
+                [(ins1, LABEL_STANDARD_NO_PROJECT)],
+            ),
         )
 
 
@@ -1951,7 +1979,11 @@ class TestGetAmpliconSampleInfo(unittest.TestCase):
                 get_amplicon_sample_info(conn)
         self.assertEqual(
             str(ctx.exception),
-            f"{ERR_CATEGORY_MISSING_IDENTIFIER}: prepped_sample_idx={prs_idx} (biosample)",
+            _helpers.expected_violation_message(
+                ERR_CATEGORY_MISSING_IDENTIFIER,
+                "prepped_sample_idx",
+                [(prs_idx, "biosample")],
+            ),
         )
 
     def test_run_amplicon_sample_exposes_expected_columns(self):
