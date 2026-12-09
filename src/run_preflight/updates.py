@@ -713,6 +713,10 @@ def set_input_samples_do_not_use_by_identifier(
             *reason* is empty or whitespace-only, or if no input_sample matches.
         TypeError: If *identifier_value* or *reason* is not a str.
     """
+    # The helper accepts input_sample_idx (not an identifier kind) so verify input
+    require_literal_member(
+        identifier_kind, InputSampleIdentifierKind, "input_sample identifier"
+    )
     identifier_value = _require_nonempty(identifier_value, "identifier_value")
     affected_idxs = _set_input_sample_do_not_use_matching(
         conn, identifier_kind, identifier_value, value, reason

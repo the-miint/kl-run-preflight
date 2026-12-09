@@ -1088,15 +1088,24 @@ class TestSetInputSampleDoNotUse(_UpdatesTestBase):
             set_input_samples_do_not_use_by_identifier(conn, "matrix_tube_id", "NOPE")
 
     def test_set_input_samples_do_not_use_by_identifier_unknown_kind(self):
-        with (
-            open_db(self.db_path) as conn,
-            pytest.raises(ValueError, match="Unsupported input_sample identifier"),
-        ):
-            set_input_samples_do_not_use_by_identifier(
-                conn,
-                "sample_name",  # type: ignore[arg-type]
-                "S1",
-            )
+        # Each non-identifier column is refused even when a row would match it,
+        # including input_sample_idx, which the single-sample setter keys on
+        ins1, _, _ = self._seed_shared_identifier("matrix_tube_id")
+        non_identifiers = {"sample_name": "S1", "input_sample_idx": str(ins1)}
+        for kind, kind_value in non_identifiers.items():
+            with (
+                self.subTest(kind=kind),
+                open_db(self.db_path) as conn,
+                pytest.raises(ValueError, match="Unsupported input_sample identifier"),
+            ):
+                set_input_samples_do_not_use_by_identifier(
+                    conn,
+                    kind,  # type: ignore[arg-type]
+                    kind_value,
+                )
+        with open_db(self.db_path) as conn:
+            flag = self._do_not_use(conn, ins1)
+        self.assertEqual(flag, 0)
 
     def test_set_input_samples_do_not_use_by_identifier_audit(self):
         # One change_log row per affected input_sample
