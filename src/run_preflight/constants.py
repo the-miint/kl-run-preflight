@@ -296,6 +296,16 @@ LOCATOR_FIELD_PLATE = "plate"
 LOCATOR_SEPARATOR = ";"
 LOCATOR_KEY_VALUE_SEPARATOR = "="
 
+# Error categories and per-row labels for reported data violations
+ERR_CATEGORY_INVARIANT = "control / project_idx invariant violation"
+ERR_CATEGORY_MISSING_IDENTIFIER = "missing required identifier"
+ERR_CATEGORY_MISSING_SAMPLE_NAME = "missing sample name"
+ERR_CATEGORY_UNPLACED_INPUT_SAMPLE = "input sample not on the compression plate"
+LABEL_STANDARD_NO_PROJECT = "standard sample_type with NULL project_idx"
+LABEL_NONSTANDARD_WITH_PROJECT = "non-standard sample_type with non-NULL project_idx"
+LABEL_NO_EFFECTIVE_SAMPLE_NAME = "no effective sample name"
+LABEL_NO_COMPRESSION_SAMPLE = "no compression_sample row"
+
 
 # ---------------------------------------------------------------------------
 # Reserved reconstruction-view columns

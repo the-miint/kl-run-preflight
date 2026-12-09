@@ -24,7 +24,11 @@ from .constants import (
     SECTION_SETTINGS,
     SQLITE_MAGIC,
 )
-from .db import get_illumina_sample_rows, get_illumina_settings
+from .db import (
+    get_illumina_sample_rows,
+    get_illumina_settings,
+    require_compressed_input_samples,
+)
 from .migrate import apply_patches
 
 # The mode an ordinary open() requests for a new file, before the umask
@@ -226,7 +230,8 @@ def load_db_bytes(
         latest schema version.
 
     Raises:
-        ValueError: If *blob* does not carry the SQLite file header.
+        ValueError: If *blob* does not carry the SQLite file header, or if
+            any input sample in it is not on a compression plate.
         sqlite3.DatabaseError: If *blob* carries the header but is
             truncated or otherwise unreadable.
         SchemaVersionTooNewError: If the schema version exceeds the
@@ -244,6 +249,9 @@ def load_db_bytes(
         conn.deserialize(blob)
         conn.execute("PRAGMA foreign_keys = ON")
         apply_patches(conn, patches_dir)
+
+        # Every input sample a preflight holds must reach the compression plate
+        require_compressed_input_samples(conn)
     except Exception:
         conn.close()
         raise
@@ -276,7 +284,8 @@ def load_db_file(
 
     Raises:
         FileNotFoundError: If *db_path* does not exist.
-        ValueError: If the file is not a SQLite database.
+        ValueError: If the file is not a SQLite database, or if any input
+            sample in it is not on a compression plate.
         sqlite3.DatabaseError: If the file carries the SQLite header but
             is truncated or otherwise unreadable.
         SchemaVersionTooNewError: If the schema version exceeds the

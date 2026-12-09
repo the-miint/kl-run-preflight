@@ -73,6 +73,10 @@ from .constants import (
     CONTEXT_TYPE_MAP,
     DB_COL_INPUT_SAMPLE_IDX,
     DO_NOT_USE_TOKEN,
+    ERR_CATEGORY_INVARIANT,
+    ERR_CATEGORY_MISSING_IDENTIFIER,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
     FIELD_ASSAY,
     FIELD_DATE,
     FIELD_DESCRIPTION,
@@ -84,6 +88,10 @@ from .constants import (
     FIELD_SHEET_TYPE,
     FIELD_SHEET_VERSION,
     IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NONSTANDARD_WITH_PROJECT,
+    LABEL_STANDARD_NO_PROJECT,
     LOCATOR_FIELD_INPUT_SAMPLE_IDX,
     LOCATOR_FIELD_PLATE,
     LOCATOR_FIELD_RUN,
@@ -420,12 +428,36 @@ def require_named_input_samples(
         """,
         (run_idx,),
     )
-    nameless_idxs = [input_sample_idx for (input_sample_idx,) in cur.fetchall()]
-    if nameless_idxs:
-        raise ValueError(
-            f"Input sample(s) {nameless_idxs} have no effective sample name; "
-            "set a sample name on each before writing"
-        )
+    nameless_rows = cur.fetchall()
+    offenders = [(idx, LABEL_NO_EFFECTIVE_SAMPLE_NAME) for (idx,) in nameless_rows]
+    raise_violations(
+        ERR_CATEGORY_MISSING_SAMPLE_NAME, offenders, DB_COL_INPUT_SAMPLE_IDX
+    )
+
+
+def require_compressed_input_samples(conn: sqlite3.Connection) -> None:
+    """Raise unless every input sample has a compression_sample row.
+
+    Raises:
+        ValueError: If any input sample is not on a compression plate; the
+            message names each such input_sample_idx.
+    """
+    # Collect each input sample that no compression_sample row places
+    cur = conn.execute(
+        """
+        SELECT ins.input_sample_idx
+        FROM input_sample ins
+        LEFT JOIN compression_sample cs
+            ON cs.input_sample_idx = ins.input_sample_idx
+        WHERE cs.compression_sample_idx IS NULL
+        ORDER BY ins.input_sample_idx
+        """
+    )
+    unplaced_rows = cur.fetchall()
+    offenders = [(idx, LABEL_NO_COMPRESSION_SAMPLE) for (idx,) in unplaced_rows]
+    raise_violations(
+        ERR_CATEGORY_UNPLACED_INPUT_SAMPLE, offenders, DB_COL_INPUT_SAMPLE_IDX
+    )
 
 
 def get_legacy_format_idx(cur, sheet_type: str, sheet_version: int) -> int | None:
@@ -1012,23 +1044,16 @@ class PlatformSampleInfo(NamedTuple):
     kind_row: IlluminaSampleRow | PacbioSampleRow | AmpliconSampleRow
 
 
-# Error categories and per-row labels for invariant/identifier violations.
-ERR_CATEGORY_INVARIANT = "control / project_idx invariant violation"
-ERR_CATEGORY_MISSING_IDENTIFIER = "missing required identifier"
-LABEL_STANDARD_NO_PROJECT = "standard sample_type with NULL project_idx"
-LABEL_NONSTANDARD_WITH_PROJECT = "non-standard sample_type with non-NULL project_idx"
-
-
-def _raise_violations(
+def raise_violations(
     category: str,
-    offenders: list[tuple[int, str]],
+    offenders: list[tuple[int | str, str]],
     idx_col_name: str,
 ) -> None:
     """Raise ValueError summarizing per-row violations, if any.
 
-    Each offender is (sample_idx, label) describing what is wrong on that
-    row; *idx_col_name* names the sample-idx column for the message. No-op
-    when *offenders* is empty.
+    Each offender is (row_id, label) describing what is wrong on that row;
+    *idx_col_name* names the row-id column for the message. No-op when
+    *offenders* is empty.
     """
     if not offenders:
         return
@@ -1330,8 +1355,8 @@ def _get_platform_specific_sample_info(
         )
 
     # Invariant violations indicate corrupt data
-    _raise_violations(ERR_CATEGORY_INVARIANT, invariant_offenders, names.idx_col)
-    _raise_violations(
+    raise_violations(ERR_CATEGORY_INVARIANT, invariant_offenders, names.idx_col)
+    raise_violations(
         ERR_CATEGORY_MISSING_IDENTIFIER, identifier_offenders, names.idx_col
     )
     return results
@@ -1384,7 +1409,7 @@ def get_input_sample_identities(
         for input_sample_idx, identity in by_input_sample.items()
         if (violation := _invariant_violation(identity)) is not None
     ]
-    _raise_violations(
+    raise_violations(
         ERR_CATEGORY_INVARIANT, invariant_offenders, DB_COL_INPUT_SAMPLE_IDX
     )
 

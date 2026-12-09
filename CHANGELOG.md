@@ -292,6 +292,11 @@ until the first release is tagged.
 
 ### Changed
 
+- **Native loads refuse an input sample that is not on a compression plate**:
+  `load_db_bytes`, `load_db_file`, and `load_file` on a SQLite file raise
+  `ValueError`, naming each `input_sample_idx`, when an input sample has no
+  `compression_sample` row. Legacy loads never produce one.
+
 - **`set_input_sample_identifier` can be keyed by `input_sample_idx`**: the
   caller supplies exactly one of `sample_name` (matched through the effective
   sample name, as before) or the new `input_sample_idx`, and neither or both

@@ -16,16 +16,20 @@ import pytest
 
 from run_preflight.constants import (
     EMP_515F_PRIMER,
+    ERR_CATEGORY_INVARIANT,
+    ERR_CATEGORY_MISSING_IDENTIFIER,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    ERR_CATEGORY_UNPLACED_INPUT_SAMPLE,
     IN_MEMORY_PATH,
+    LABEL_NO_COMPRESSION_SAMPLE,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NONSTANDARD_WITH_PROJECT,
+    LABEL_STANDARD_NO_PROJECT,
     PLATFORM_ILLUMINA,
     SECTION_DATA,
     PlatformSpecificSampleKind,
 )
 from run_preflight.db import (
-    ERR_CATEGORY_INVARIANT,
-    ERR_CATEGORY_MISSING_IDENTIFIER,
-    LABEL_NONSTANDARD_WITH_PROJECT,
-    LABEL_STANDARD_NO_PROJECT,
     AmpliconSampleRow,
     IlluminaSampleRow,
     InputSampleIdentifiers,
@@ -51,6 +55,7 @@ from run_preflight.db import (
     get_run_projects,
     get_view_columns,
     lookup_project_by_key,
+    require_compressed_input_samples,
     require_named_input_samples,
     sample_kind_names,
 )
@@ -986,11 +991,16 @@ class TestRequireNamedInputSamples(unittest.TestCase):
             ins4, _ = _helpers.seed_committed_sample_chain(
                 conn, plate, proj1, run, "S4", "A4", prs_name=""
             )
-            with self.assertRaisesRegex(
-                ValueError,
-                rf"\[{ins2}, {ins3}, {ins4}\] have no effective sample name",
-            ):
+            with self.assertRaises(ValueError) as ctx:
                 require_named_input_samples(conn, include_do_not_use=False)
+
+        offenders = ", ".join(
+            f"input_sample_idx={idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})"
+            for idx in (ins2, ins3, ins4)
+        )
+        self.assertEqual(
+            str(ctx.exception), f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: {offenders}"
+        )
 
     def test_require_named_input_samples_do_not_use(self):
         # A flagged nameless sample is ignored unless flagged samples are included
@@ -1001,12 +1011,59 @@ class TestRequireNamedInputSamples(unittest.TestCase):
             )
             set_input_sample_do_not_use(conn, ins1)
             default_result = require_named_input_samples(conn, include_do_not_use=False)
-            with self.assertRaisesRegex(
-                ValueError, rf"\[{ins1}\] have no effective sample name"
-            ):
+            with self.assertRaises(ValueError) as ctx:
                 require_named_input_samples(conn, include_do_not_use=True)
 
-        self.assertIsNone(default_result)
+        actual = (default_result, str(ctx.exception))
+        expected = (
+            None,
+            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
+            f"input_sample_idx={ins1} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})",
+        )
+        self.assertEqual(actual, expected)
+
+
+class TestRequireCompressedInputSamples(unittest.TestCase):
+    """Tests for db.require_compressed_input_samples."""
+
+    def setUp(self):
+        self.conn = create_db(IN_MEMORY_PATH)
+        self.project_idx, self.plate_idx, self.run_idx = _helpers.seed_run_skeleton(
+            self.conn
+        )
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_require_compressed_input_samples(self):
+        # Every input sample on the compression plate passes
+        _helpers.seed_sample_chain(
+            self.conn, self.plate_idx, self.project_idx, self.run_idx, well="A1"
+        )
+        result = require_compressed_input_samples(self.conn)
+        self.assertIsNone(result)
+
+    def test_require_compressed_input_samples_raise_uncompressed_err(self):
+        # Every input sample with no compression_sample row is listed in one error
+        _helpers.seed_sample_chain(
+            self.conn, self.plate_idx, self.project_idx, self.run_idx, well="A1"
+        )
+        unplaced = [
+            _helpers.seed_input_sample(
+                self.conn, self.plate_idx, self.project_idx, sample_name=name
+            )
+            for name in ("S2", "S3")
+        ]
+        with self.assertRaises(ValueError) as ctx:
+            require_compressed_input_samples(self.conn)
+
+        offenders = ", ".join(
+            f"input_sample_idx={idx} ({LABEL_NO_COMPRESSION_SAMPLE})"
+            for idx in unplaced
+        )
+        self.assertEqual(
+            str(ctx.exception), f"{ERR_CATEGORY_UNPLACED_INPUT_SAMPLE}: {offenders}"
+        )
 
 
 class TestGetInputSampleProjectInfo(unittest.TestCase):

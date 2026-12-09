@@ -50,7 +50,12 @@ are permanent rather than transitional.
   detached in-memory connection
   at the latest schema version. Pending patches are applied to that copy,
   so a file behind the patch set stays behind on disk until someone
-  saves it. `save_db_file` is the only call that reaches disk.
+  saves it. `save_db_file` is the only call that reaches disk. A native
+  load refuses a database holding an input sample that is not on a
+  compression plate because this could confuse the control secondary project
+  inferences, associating a control with a project that WAS part of the 
+  extraction but never made it into the sequencing. No real cases like this are
+  anticipated to take place, so an error is thrown if any is detected.
 - A preflight can be held as an opaque blob: `dump_db_bytes(conn)`
   serializes a connection to database-file bytes and `load_db_bytes`
   reads them back, so a consumer can carry or store a preflight without

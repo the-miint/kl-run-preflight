@@ -226,6 +226,23 @@ class TestLoadAndOutputDbBytes(unittest.TestCase):
         with self.assertRaisesRegex(SchemaVersionTooNewError, r"exceeds latest patch"):
             load_db_bytes(blob)
 
+    def test_load_db_bytes_rejects_uncompressed_input_sample(self):
+        # A preflight holding an input sample that never reached the
+        # compression plate is refused at load
+        conn = create_db(IN_MEMORY_PATH)
+        try:
+            project_idx, plate_idx, _ = _helpers.seed_run_skeleton(conn)
+            unplaced_idx = _helpers.seed_input_sample(conn, plate_idx, project_idx)
+            conn.commit()
+            blob = dump_db_bytes(conn)
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(
+            ValueError, rf"input_sample_idx={unplaced_idx} \(no compression_sample"
+        ):
+            load_db_bytes(blob)
+
     def test_dump_db_bytes_uncommitted_changes(self):
         # The image is documented as verbatim including uncommitted work,
         # so an open write transaction must be visible in the output. A

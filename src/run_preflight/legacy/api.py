@@ -60,7 +60,8 @@ def load_file(path: str, patches_dir: Path | None = None) -> sqlite3.Connection:
     Raises:
         FileNotFoundError: If *path* does not exist.
         ValueError: If the file is detected as legacy CSV but fails
-            parsing or validation.
+            parsing or validation, or is a SQLite database holding an
+            input sample that is not on a compression plate.
         sqlite3.DatabaseError: If the file carries the SQLite header but
             is truncated or otherwise unreadable.
         SchemaVersionTooNewError: If the file is a SQLite database whose

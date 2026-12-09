@@ -17,7 +17,13 @@ from run_preflight import (
     save_legacy_sample_id_map_csv,
     set_input_sample_do_not_use,
 )
-from run_preflight.constants import COL_QIITA_ID, COL_SAMPLE_PROJECT, IN_MEMORY_PATH
+from run_preflight.constants import (
+    COL_QIITA_ID,
+    COL_SAMPLE_PROJECT,
+    ERR_CATEGORY_MISSING_SAMPLE_NAME,
+    IN_MEMORY_PATH,
+    LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+)
 from run_preflight.legacy import LegacyExtraColumnWarning
 from run_preflight.legacy.roundtrip import roundtrip_via_api
 from run_preflight.legacy.validate import _check_qiita_ids, validate_sections
@@ -522,11 +528,16 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         _helpers.seed_illumina_sample(self.conn, prs_idx)
         self.conn.commit()
 
-        with self.assertRaisesRegex(
-            ValueError, rf"\[{ins_idx}\] have no effective sample name"
-        ):
+        with self.assertRaises(ValueError) as ctx:
             writer(self.conn, str(self.out_path))
-        self.assertFalse(self.out_path.exists())
+
+        actual = (str(ctx.exception), self.out_path.exists())
+        expected = (
+            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
+            f"input_sample_idx={ins_idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})",
+            False,
+        )
+        self.assertEqual(actual, expected)
 
     def test_save_legacy_csv_nameless_err(self):
         # The omnibus CSV cannot represent a sample that has no name
