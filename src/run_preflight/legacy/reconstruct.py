@@ -24,13 +24,16 @@ from ..constants import (
     CHECK_HAS_EXTRACTED_SAMPLE_VOLUME,
     CHECK_HAS_SEQUENCED_GDNA_MASS,
     COL_LANE,
+    COL_ORIG_NAME,
     COL_RUN_IDX,
     COL_SAMPLE_ID,
     COL_SAMPLE_NAME,
     DB_COL_PREPPED_SAMPLE_IDX,
+    ERR_CATEGORY_MISSING_ORIG_NAME,
     FORMAT_HEADER_KV,
     FORMAT_TABULAR,
     FORMAT_VALUES_ONLY,
+    LABEL_NO_INPUT_SAMPLE_NAME,
     SECTION_DATA,
 )
 from ..db import (
@@ -39,6 +42,7 @@ from ..db import (
     get_optional_column_groups,
     get_run_legacy_format,
     introspect_view,
+    raise_violations,
 )
 from .formatting import bcl_scrub_name, format_value
 
@@ -344,6 +348,35 @@ def _get_active_columns(
 # ---------------------------------------------------------------------------
 
 
+def _require_orig_names(
+    active_cols: list[str],
+    rows: list[tuple],
+    row_keys: list[int] | None,
+) -> None:
+    """Raise if *active_cols* include orig_name and any one is missing or blank.
+
+    Each offending row is named by its prepped_sample_idx: *row_keys* when the
+    view carries the reserved key, else the row's Sample_ID, which holds it.
+    """
+    if COL_ORIG_NAME not in active_cols:
+        return
+
+    # Pair each row with its prepped_sample_idx
+    orig_name_pos = active_cols.index(COL_ORIG_NAME)
+    if row_keys is None:
+        sample_id_pos = active_cols.index(COL_SAMPLE_ID)
+        row_keys = [row[sample_id_pos] for row in rows]
+
+    # Report each prepped sample once, though a multi-lane sheet repeats it
+    blank_keys = [
+        key
+        for key, row in zip(row_keys, rows)
+        if row[orig_name_pos] is None or row[orig_name_pos] == ""
+    ]
+    offenders = [(key, LABEL_NO_INPUT_SAMPLE_NAME) for key in dict.fromkeys(blank_keys)]
+    raise_violations(ERR_CATEGORY_MISSING_ORIG_NAME, offenders, DB_COL_PREPPED_SAMPLE_IDX)
+
+
 def _merge_extra_columns(
     cur,
     run_idx: int,
@@ -429,7 +462,8 @@ def reconstruct_omnibus(conn, run_idx: int) -> str:
         str: The complete reconstructed omnibus CSV as a string.
 
     Raises:
-        ValueError: If the run has no legacy format assigned.
+        ValueError: If the run has no legacy format assigned, or if the Data
+            section carries orig_name and any row's value is missing or blank.
     """
     cur = conn.cursor()
 
@@ -497,6 +531,7 @@ def reconstruct_omnibus(conn, run_idx: int) -> str:
 
             # Merge extra columns for the Data section
             if section_name == SECTION_DATA:
+                _require_orig_names(active_cols, rows, row_keys)
                 active_cols, rows = _merge_extra_columns(
                     cur, run_idx, active_cols, rows, row_keys
                 )

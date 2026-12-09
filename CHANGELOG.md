@@ -603,6 +603,11 @@ until the first release is tagged.
   map skips them unless `include_do_not_use=True`. `save_bclconvert_v1_csv`
   still writes an empty `Sample_Name` cell.
 
+- `save_legacy_csv` raises `ValueError` instead of writing a sheet with a
+  blank `orig_name` (which would happen if a replicate or amplicon row's input
+  sample had no name of its own); the written sheet then failed to load. The
+  error names each affected `prepped_sample_idx`.
+
 - `set_prepped_sample_do_not_use` no longer stores an explicit "not flagged"
   value for `0`; `update_lane` rejects a lane that is not a positive integer;
   and `set_illumina_run_setting` raises `ValueError` on a run with no

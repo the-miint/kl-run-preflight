@@ -20,9 +20,11 @@ from run_preflight import (
 from run_preflight.constants import (
     COL_QIITA_ID,
     COL_SAMPLE_PROJECT,
+    ERR_CATEGORY_MISSING_ORIG_NAME,
     ERR_CATEGORY_MISSING_SAMPLE_NAME,
     IN_MEMORY_PATH,
     LABEL_NO_EFFECTIVE_SAMPLE_NAME,
+    LABEL_NO_INPUT_SAMPLE_NAME,
 )
 from run_preflight.legacy import LegacyExtraColumnWarning
 from run_preflight.legacy.roundtrip import roundtrip_via_api
@@ -33,6 +35,7 @@ from ._helpers import open_db
 
 DATA_DIR = Path(__file__).parent / "data" / "legacy"
 GOOD_CSV = DATA_DIR / "good_pacbio_metagv11.csv"
+REPLICATES_CSV = DATA_DIR / "good_test1_Skin_replicates_15459_novaseq.csv"
 
 
 class TestLoadLegacyCsvText(unittest.TestCase):
@@ -528,20 +531,51 @@ class TestSaveLegacySampleIdMapCsv(unittest.TestCase):
         _helpers.seed_illumina_sample(self.conn, prs_idx)
         self.conn.commit()
 
+        expected_message = (
+            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
+            f"input_sample_idx={ins_idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})"
+        )
+        self._assert_refused(self.conn, writer, expected_message)
+
+    def _assert_refused(self, conn, writer, expected_message: str) -> None:
+        """Assert *writer* raises *expected_message* on *conn* and writes nothing."""
         with self.assertRaises(ValueError) as ctx:
-            writer(self.conn, str(self.out_path))
+            writer(conn, str(self.out_path))
 
         actual = (str(ctx.exception), self.out_path.exists())
-        expected = (
-            f"{ERR_CATEGORY_MISSING_SAMPLE_NAME}: "
-            f"input_sample_idx={ins_idx} ({LABEL_NO_EFFECTIVE_SAMPLE_NAME})",
-            False,
-        )
+        expected = (expected_message, False)
         self.assertEqual(actual, expected)
 
     def test_save_legacy_csv_nameless_err(self):
         # The omnibus CSV cannot represent a sample that has no name
         self._assert_nameless_err(save_legacy_csv)
+
+    def test_save_legacy_csv_missing_orig_name_err(self):
+        # A replicated input sample with no name of its own would write a
+        # blank orig_name on each replicate row, though each replicate is named
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", LegacyExtraColumnWarning)
+            conn = load_legacy_csv(str(REPLICATES_CSV))
+        try:
+            replicate_rows = conn.execute(
+                "SELECT prs.prepped_sample_idx FROM prepped_sample prs "
+                "JOIN compression_sample cs "
+                "  ON prs.compression_sample_idx = cs.compression_sample_idx "
+                "WHERE cs.input_sample_idx = 1 ORDER BY prs.prepped_sample_idx"
+            ).fetchall()
+            replicate_idxs = [idx for (idx,) in replicate_rows]
+            _helpers.make_input_sample_biosample_only(
+                conn, replicate_idxs[0], "SAMN00000001"
+            )
+
+            offenders = ", ".join(
+                f"prepped_sample_idx={idx} ({LABEL_NO_INPUT_SAMPLE_NAME})"
+                for idx in replicate_idxs
+            )
+            expected_message = f"{ERR_CATEGORY_MISSING_ORIG_NAME}: {offenders}"
+            self._assert_refused(conn, save_legacy_csv, expected_message)
+        finally:
+            conn.close()
 
     def test_save_legacy_sample_id_map_csv_nameless_err(self):
         # The map cannot represent a sample that has no name

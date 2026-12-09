@@ -566,6 +566,23 @@ def seed_sample_chain(
     return ins_idx, cs_idx, prs_idx
 
 
+def make_input_sample_biosample_only(
+    conn: sqlite3.Connection, prepped_sample_idx: int, accession: str
+) -> None:
+    """Null the sample_name of *prepped_sample_idx*'s input sample, giving it
+    *accession* as its biosample accession; do not commit."""
+    conn.execute(
+        "UPDATE input_sample SET sample_name = NULL, "
+        "biosample_accession = ? "
+        "WHERE input_sample_idx = ("
+        "    SELECT cs.input_sample_idx FROM prepped_sample prs "
+        "    JOIN compression_sample cs "
+        "      ON prs.compression_sample_idx = cs.compression_sample_idx "
+        "    WHERE prs.prepped_sample_idx = ?)",
+        (accession, prepped_sample_idx),
+    )
+
+
 def seed_illumina_sample(
     conn: sqlite3.Connection,
     prs_idx: int,

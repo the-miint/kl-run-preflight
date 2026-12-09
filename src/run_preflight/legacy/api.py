@@ -163,7 +163,8 @@ def save_legacy_csv(conn: sqlite3.Connection, csv_path: str) -> None:
             or if any project reachable from the run has NULL
             external_project_id (legacy CSVs require a QiitaID column
             value for every project, so such a DB cannot be losslessly
-            reconstructed), or if any sample has no sample name.
+            reconstructed), or if any sample has no sample name, or if the
+            sheet carries orig_name and any of those values would be blank.
     """
     # Confirm exactly one processing run before reconstructing
     run_idx = get_single_run_idx(conn)

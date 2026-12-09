@@ -649,16 +649,7 @@ class TestSaveBclconvertV1Csv(unittest.TestCase):
         )
 
         # Promote sample 3 to biosample-only identity (sample_name = NULL)
-        self.conn.execute(
-            "UPDATE input_sample SET sample_name = NULL, "
-            "biosample_accession = 'SAMN00000003' "
-            "WHERE input_sample_idx = ("
-            "    SELECT cs.input_sample_idx FROM prepped_sample prs "
-            "    JOIN compression_sample cs "
-            "      ON prs.compression_sample_idx = cs.compression_sample_idx "
-            "    WHERE prs.prepped_sample_idx = ?)",
-            (prs3,),
-        )
+        _helpers.make_input_sample_biosample_only(self.conn, prs3, "SAMN00000003")
         _helpers.seed_illumina_sample(
             self.conn, prs1, i7_seq="ATCACGAT", i5_seq="CGATGTAC", lane=1
         )
