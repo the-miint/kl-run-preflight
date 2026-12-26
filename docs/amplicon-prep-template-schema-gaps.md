@@ -31,10 +31,14 @@ emits a canonical column order and does not preserve the source's order.
 
 ## Deferred
 
-- **More amplicon assays.** `barcodes_are_rc` is stored on `amplicon_run`,
-  inferred from the primer at ingest (`db._barcodes_are_rc_for_primer`), but only
-  the EMP 515f assay is recognised — an unrecognised primer raises. Extend that
-  mapping (and the format registry) when another amplicon assay is supported.
+- **More amplicon assays.** `barcodes_are_rc` is stored on `amplicon_run`. A
+  sheet may state it in an optional `BarcodesAreRC` column (True/False, the same
+  on every row); without that column it is inferred from the primer at ingest
+  (`db._barcodes_are_rc_for_primer`), where only the EMP 515f assay is
+  recognised and any other primer raises. `amplicon_run.barcodes_are_rc_stated`
+  records which source applied, so the column is written back only for a sheet
+  that had it. Recognising another assay from its primer alone means extending
+  that mapping (and the format registry).
 
 ## Qiita handoff (barcode roster)
 

@@ -1927,7 +1927,7 @@ def populate_db(conn: sqlite3.Connection, sections: dict) -> None:
     # -- Illumina-specific run config (Reads + Settings + Bioinformatics) ---
     if load_config.platform_name == PLATFORM_ILLUMINA:
         _populate_illumina_run_from_sections(cur, run_idx, sections, bio_rows)
-    _populate_amplicon_run(cur, run_idx, data_rows[0])
+    _populate_amplicon_run(cur, run_idx, data_rows)
 
     # -- Insert samples -----------------------------------------------------
     # The format declares which column holds the well identifier.
@@ -2117,45 +2117,80 @@ def _populate_illumina_run_from_sections(
 
 
 def _barcodes_are_rc_for_primer(primer: str) -> bool:
-    """Whether an amplicon run's Golay barcodes are stored reverse-complemented.
+    """Whether an amplicon run's Golay barcodes are stored reverse-complemented,
+    for a prep template with no BarcodesAreRC column.
 
-    The prep template does not state barcode orientation; it is a property of the
-    assay. An EMP 515f run uses the reverse-complemented 515rcbc Golay set, so its
-    barcodes are stored RC. Only that assay is recognised today, so an
-    unrecognised primer raises rather than guessing an orientation that would
-    silently mis-demux. Extend the mapping when another amplicon assay is added.
+    Without that column the orientation is taken from the assay. An EMP 515f run
+    uses the reverse-complemented 515rcbc Golay set, so its barcodes are stored
+    RC. Only that assay is recognised, so an unrecognised primer raises rather
+    than guessing an orientation that would silently mis-demux; a sheet for
+    another assay states the orientation in a BarcodesAreRC column.
     """
     if primer == EMP_515F_PRIMER:
         return True
     raise ValueError(
         f"cannot determine barcode orientation for amplicon primer {primer!r}: "
-        f"only the EMP 515f primer ({EMP_515F_PRIMER}) is recognised"
+        f"only the EMP 515f primer ({EMP_515F_PRIMER}) is recognised; state it "
+        f"in a {COL_BARCODES_ARE_RC} column"
     )
 
 
-def _populate_amplicon_run(cur, run_idx: int, row: dict):  # same-pattern-ok: kept
+def _barcodes_are_rc_stated(data_rows: list[dict]) -> bool | None:
+    """The run's barcode orientation as its BarcodesAreRC column states it, or
+    None when the sheet has no such column.
+
+    The column is run-constant like the other amplicon run facts, so every row
+    must carry the same value, spelled True or False (any case).
+
+    Raises:
+        ValueError: if a row's value is not True/False, or the rows disagree.
+    """
+    if COL_BARCODES_ARE_RC not in data_rows[0]:
+        return None
+    spelled = {row[COL_BARCODES_ARE_RC] for row in data_rows}
+    values = {v.strip().lower() for v in spelled}
+    if not values <= {"true", "false"}:
+        raise ValueError(
+            f"{COL_BARCODES_ARE_RC} must be True or False on every row; "
+            f"got {sorted(spelled)}"
+        )
+    if len(values) > 1:
+        raise ValueError(
+            f"{COL_BARCODES_ARE_RC} must be the same on every row of a run; "
+            f"got {sorted(spelled)}"
+        )
+    return values.pop() == "true"
+
+
+def _populate_amplicon_run(
+    cur, run_idx: int, data_rows: list[dict]
+):  # same-pattern-ok: kept
     # parallel so each table's columns read at a glance
     """Insert an amplicon_run row if the amplicon prep columns are present.
 
     Every column is constant across a run -- the wet lab does not mix primers
-    within one -- so the first Data row supplies them all. barcodes_are_rc is not
-    a sheet column; it is inferred from the primer (fail-loud) and stored, so the
-    orientation is a queryable fact rather than re-derived by every reader.
+    within one -- so the first Data row supplies them all. barcodes_are_rc is
+    the sheet's BarcodesAreRC column when it has one (every row must agree);
+    otherwise it is inferred from the primer (fail-loud). Either way it is
+    stored, so the orientation is a queryable fact rather than re-derived by
+    every reader, and barcodes_are_rc_stated records which source it came from.
 
     Args:
         cur: An open SQLite cursor.
         run_idx: The processing_run.run_idx to associate the row with.
-        row: The run's first Data-section row dict.
+        data_rows: The run's Data-section row dicts.
     """
+    row = data_rows[0]
     if COL_AMPLICON_PRIMER not in row:
         return
 
     primer = row[COL_AMPLICON_PRIMER]
+    stated = _barcodes_are_rc_stated(data_rows)
     cur.execute(
         "INSERT INTO amplicon_run "
         "(run_idx, primer, linker, target_gene, target_subfragment, "
-        " pcr_primers, sequencing_meth, barcodes_are_rc) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        " pcr_primers, sequencing_meth, barcodes_are_rc, barcodes_are_rc_stated) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             run_idx,
             primer,
@@ -2164,7 +2199,8 @@ def _populate_amplicon_run(cur, run_idx: int, row: dict):  # same-pattern-ok: ke
             row[COL_AMPLICON_TARGET_SUBFRAGMENT],
             row[COL_AMPLICON_PCR_PRIMERS],
             row[COL_AMPLICON_SEQUENCING_METH],
-            _barcodes_are_rc_for_primer(primer),
+            _barcodes_are_rc_for_primer(primer) if stated is None else stated,
+            stated is not None,
         ),
     )
 

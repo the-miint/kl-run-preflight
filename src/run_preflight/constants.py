@@ -245,6 +245,7 @@ CONTEXT_TYPE_MAP = {
 # `check_function` field of legacy_samplesheet_optional_columns rows.
 CHECK_CONTAINS_REPLICATES = "check_contains_replicates"
 CHECK_CONTAINS_KATHAROSEQ = "check_contains_katharoseq"
+CHECK_STATES_BARCODES_ARE_RC = "check_states_barcodes_are_rc"
 CHECK_HAS_SEQUENCED_GDNA_MASS = "check_has_sequenced_gdna_mass"
 CHECK_HAS_EXTRACTED_SAMPLE_MASS = "check_has_extracted_sample_mass"
 CHECK_HAS_EXTRACTED_SAMPLE_VOLUME = "check_has_extracted_sample_volume"

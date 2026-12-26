@@ -15,6 +15,17 @@ until the first release is tagged.
 
 ### Added
 
+- **An amplicon prep template can state its barcode orientation**: an
+  optional `BarcodesAreRC` column (True or False, any case, the same on every
+  row) on the three amplicon layouts sets `amplicon_run.barcodes_are_rc`, so a
+  sheet whose primer is not the EMP 515f spelling loads with the primer as
+  written. Without the column the orientation is still inferred from the
+  primer, and an unrecognised primer is still refused; its error now names the
+  column. Schema patch 005 adds `amplicon_run.barcodes_are_rc_stated`, which
+  records whether the value came from the sheet (rows already stored are
+  marked as inferred) and decides whether reconstruction writes the column
+  back, and registers the column as an optional group.
+
 - **`get_input_sample_identities` lists the run's input samples with a
   locator**: each `InputSampleIdentity` carries the sample's
   `input_sample_idx`, `sample_name`, `sample_type`, biosample identifiers,

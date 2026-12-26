@@ -451,7 +451,13 @@ INSERT INTO legacy_samplesheet_optional_columns VALUES
     (16, 'Data', 'katharoseq', 'Kathseq_RackID,number_of_cells',
      'check_contains_katharoseq', NULL),
     (17, 'Data', 'katharoseq', 'Kathseq_RackID,number_of_cells',
-     'check_contains_katharoseq', NULL);
+     'check_contains_katharoseq', NULL),
+    (15, 'Data', 'barcode_orientation', 'BarcodesAreRC',
+     'check_states_barcodes_are_rc', NULL),
+    (16, 'Data', 'barcode_orientation', 'BarcodesAreRC',
+     'check_states_barcodes_are_rc', NULL),
+    (17, 'Data', 'barcode_orientation', 'BarcodesAreRC',
+     'check_states_barcodes_are_rc', NULL);
 
 -- ============================================================
 -- Legacy Extra Columns
@@ -773,10 +779,14 @@ CREATE TABLE amplicon_run (
     target_subfragment  TEXT NOT NULL,
     pcr_primers         TEXT NOT NULL,
     sequencing_meth     TEXT NOT NULL,
-    -- whether the Golay barcodes are stored reverse-complemented; the prep
-    -- template does not state this, so it is inferred from the primer at ingest
-    -- (see _barcodes_are_rc_for_primer), mirroring illumina_run.barcodes_are_rc.
-    barcodes_are_rc     BOOLEAN NOT NULL
+    -- whether the Golay barcodes are stored reverse-complemented: the sheet's
+    -- BarcodesAreRC column when it has one, otherwise inferred from the primer
+    -- at ingest (see _barcodes_are_rc_for_primer); mirrors
+    -- illumina_run.barcodes_are_rc.
+    barcodes_are_rc     BOOLEAN NOT NULL,
+    -- whether barcodes_are_rc came from the sheet's BarcodesAreRC column, so
+    -- reconstruction writes the column back only for a sheet that had it
+    barcodes_are_rc_stated BOOLEAN NOT NULL DEFAULT 0
 );
 
 -- ============================================================
@@ -1500,7 +1510,8 @@ CREATE VIEW amplicon_data_base AS
         ip.platemap_generation_date AS "platemap_generation_date",
         ip.elution_vol AS "vol_extracted_elution_ul",
         ks.rack_id AS "Kathseq_RackID",
-        ks.number_of_cells AS "number_of_cells"
+        ks.number_of_cells AS "number_of_cells",
+        ar.barcodes_are_rc AS "BarcodesAreRC"
     FROM prepped_sample prs
     JOIN compression_sample cs ON prs.compression_sample_idx = cs.compression_sample_idx
     JOIN input_sample ins ON cs.input_sample_idx = ins.input_sample_idx
@@ -1516,8 +1527,9 @@ CREATE VIEW amplicon_data_base AS
 
 -- The amplicon prep template is free-form: real studies vary the column set.
 -- Three registered layouts span what we've seen; header resolution takes the
--- widest match. Kathseq_RackID / number_of_cells are optional on all three (see
--- legacy_samplesheet_optional_columns); unrecognized columns round-trip verbatim.
+-- widest match. Kathseq_RackID / number_of_cells and BarcodesAreRC are optional on
+-- all three (see legacy_samplesheet_optional_columns); unrecognized columns
+-- round-trip verbatim.
 
 -- v1: wide — tube + plate tier, 96/384 wells, and control_description.
 CREATE VIEW amplicon_v1_data AS
@@ -1528,7 +1540,7 @@ CREATE VIEW amplicon_v1_data AS
         "library_construction_protocol", "well_id_384", "well_id_96",
         "experiment_design_description", "instrument_model", "runid",
         "TubeCode", "control_description", "platemap_generation_date",
-        "vol_extracted_elution_ul", "Kathseq_RackID", "number_of_cells"
+        "vol_extracted_elution_ul", "Kathseq_RackID", "number_of_cells", "BarcodesAreRC"
     FROM amplicon_data_base;
 
 -- v2: narrow — spells the 384-well `well_id` and omits the tube/plate-detail
@@ -1540,7 +1552,7 @@ CREATE VIEW amplicon_v2_data AS
         "project_name", "orig_name", "well_description",
         "library_construction_protocol", "well_id", "well_id_96",
         "experiment_design_description", "instrument_model", "runid",
-        "Kathseq_RackID", "number_of_cells"
+        "Kathseq_RackID", "number_of_cells", "BarcodesAreRC"
     FROM amplicon_data_base;
 
 -- v3: wide without control_description (some studies omit that column).
@@ -1552,7 +1564,7 @@ CREATE VIEW amplicon_v3_data AS
         "library_construction_protocol", "well_id_384", "well_id_96",
         "experiment_design_description", "instrument_model", "runid",
         "TubeCode", "platemap_generation_date",
-        "vol_extracted_elution_ul", "Kathseq_RackID", "number_of_cells"
+        "vol_extracted_elution_ul", "Kathseq_RackID", "number_of_cells", "BarcodesAreRC"
     FROM amplicon_data_base;
 
 -- The prep template states no run configuration, so the header carries only
