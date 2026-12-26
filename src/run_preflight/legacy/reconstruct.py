@@ -19,6 +19,7 @@ from . import LegacyExtraColumnWarning
 from ..constants import (
     CHECK_CONTAINS_KATHAROSEQ,
     CHECK_CONTAINS_REPLICATES,
+    CHECK_STATES_BARCODES_ARE_RC,
     CHECK_HAS_EXTRACTED_SAMPLE_MASS,
     CHECK_HAS_EXTRACTED_SAMPLE_SURFACE_AREA,
     CHECK_HAS_EXTRACTED_SAMPLE_VOLUME,
@@ -272,6 +273,11 @@ _CHECK_FUNCTIONS = {
         cur,
         "SELECT 1 FROM katharoseq_sample LIMIT 1",
         (),
+    ),
+    CHECK_STATES_BARCODES_ARE_RC: lambda cur, run_idx: _db_has_rows(
+        cur,
+        "SELECT 1 FROM amplicon_run WHERE run_idx = ? AND barcodes_are_rc_stated",
+        (run_idx,),
     ),
     CHECK_HAS_SEQUENCED_GDNA_MASS: lambda cur, run_idx: _db_has_rows(
         cur,

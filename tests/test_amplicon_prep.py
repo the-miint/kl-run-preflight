@@ -266,5 +266,140 @@ class TestAmpliconPrepRejection(unittest.TestCase):
         self.assertIn("No registered amplicon format", str(ctx.exception))
 
 
+# The original EMP 515f spelling, which _barcodes_are_rc_for_primer does not
+# recognise: a sheet with it loads only when it states BarcodesAreRC.
+ORIGINAL_515F = "GTGCCAGCMGCCGCGGTAA"
+
+
+class TestAmpliconBarcodesAreRcColumn(unittest.TestCase):
+    """A BarcodesAreRC column states the run's barcode orientation."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _sheet(self, primer: str, values=None, fixture="good_amplicon_v2.txt") -> Path:
+        """*fixture* with every row's primer set to *primer* and, when *values*
+        is given, a BarcodesAreRC column holding values[i] on row i (the last
+        value repeated for the remaining rows)."""
+        lines = (DATA_DIR / fixture).read_text().splitlines()
+        header = lines[0].split("\t")
+        col = header.index("primer")
+        out = [lines[0] + ("\tBarcodesAreRC" if values is not None else "")]
+        for i, line in enumerate(lines[1:]):
+            if not line:
+                continue
+            cells = line.split("\t")
+            cells[col] = primer
+            if values is not None:
+                cells.append(values[min(i, len(values) - 1)])
+            out.append("\t".join(cells))
+        path = self.tmp_dir / "sheet.txt"
+        path.write_text("\n".join(out) + "\n")
+        return path
+
+    def _run_row(self, path: Path):
+        conn = load_legacy_csv(str(path))
+        try:
+            return conn.execute(
+                "SELECT primer, barcodes_are_rc, barcodes_are_rc_stated FROM amplicon_run"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    def test_stated_value_is_stored_and_primer_kept(self):
+        for spelled, want in (("True", 1), ("FALSE", 0), ("false", 0)):
+            with self.subTest(spelled=spelled):
+                path = self._sheet(ORIGINAL_515F, [spelled])
+                self.assertEqual(self._run_row(path), [(ORIGINAL_515F, want, 1)])
+
+    def test_stated_value_overrides_primer_inference(self):
+        # The EMP 515f primer infers True; the sheet's False wins.
+        path = self._sheet("GTGYCAGCMGCCGCGGTAA", ["False"])
+        self.assertEqual(self._run_row(path), [("GTGYCAGCMGCCGCGGTAA", 0, 1)])
+
+    def test_absent_column_still_infers_from_primer(self):
+        path = self._sheet("GTGYCAGCMGCCGCGGTAA")
+        self.assertEqual(self._run_row(path), [("GTGYCAGCMGCCGCGGTAA", 1, 0)])
+
+    def test_absent_column_and_unrecognised_primer_is_refused(self):
+        path = self._sheet(ORIGINAL_515F)
+        with self.assertRaises(ValueError) as ctx:
+            load_legacy_csv(str(path))
+        self.assertIn("BarcodesAreRC", str(ctx.exception))
+
+    def test_value_that_is_not_true_or_false_is_refused(self):
+        for bad in ("yes", "1", ""):
+            with self.subTest(value=bad):
+                path = self._sheet(ORIGINAL_515F, [bad])
+                with self.assertRaises(ValueError) as ctx:
+                    load_legacy_csv(str(path))
+                self.assertIn("True or False", str(ctx.exception))
+
+    def test_rows_that_disagree_are_refused(self):
+        path = self._sheet(ORIGINAL_515F, ["True", "False"])
+        with self.assertRaises(ValueError) as ctx:
+            load_legacy_csv(str(path))
+        self.assertIn("same on every row", str(ctx.exception))
+
+    def test_every_layout_takes_the_column(self):
+        # The column is registered on all three layouts, after the katharoseq
+        # group where a sheet carries it; each loads as its own format and
+        # round-trips with the column.
+        for fixture, fmt in (
+            ("good_amplicon_v1.txt", 15),
+            ("good_amplicon_v1_katharoseq.txt", 15),
+            ("good_amplicon_v2.txt", 16),
+            ("good_amplicon_v2_katharoseq.txt", 16),
+            ("good_amplicon_v3.txt", 17),
+        ):
+            with self.subTest(fixture=fixture):
+                path = self._sheet(ORIGINAL_515F, ["False"], fixture)
+                out = self.tmp_dir / "out.txt"
+                conn = load_legacy_csv(str(path))
+                try:
+                    got = conn.execute(
+                        "SELECT pr.legacy_format_idx, ar.barcodes_are_rc, "
+                        "ar.barcodes_are_rc_stated FROM processing_run pr "
+                        "JOIN amplicon_run ar ON ar.run_idx = pr.run_idx"
+                    ).fetchall()
+                    save_legacy_csv(conn, str(out))
+                finally:
+                    conn.close()
+                self.assertEqual(got, [(fmt, 0, 1)])
+                self.assertEqual(_content(path), _content(out))
+
+    def test_stated_column_roundtrips_and_absent_column_stays_absent(self):
+        for values in (["True"], ["False"], None):
+            with self.subTest(values=values):
+                primer = "GTGYCAGCMGCCGCGGTAA" if values is None else ORIGINAL_515F
+                path = self._sheet(primer, values)
+                out = self.tmp_dir / "out.txt"
+                conn = load_legacy_csv(str(path))
+                try:
+                    save_legacy_csv(conn, str(out))
+                finally:
+                    conn.close()
+                self.assertEqual(_content(path), _content(out))
+
+    def test_stated_value_is_written_back_as_true_or_false(self):
+        for spelled, written in (("FALSE", "False"), ("true", "True")):
+            with self.subTest(spelled=spelled):
+                path = self._sheet(ORIGINAL_515F, [spelled])
+                out = self.tmp_dir / "out.txt"
+                conn = load_legacy_csv(str(path))
+                try:
+                    save_legacy_csv(conn, str(out))
+                finally:
+                    conn.close()
+                lines = out.read_text().splitlines()
+                col = lines[0].split("\t").index("BarcodesAreRC")
+                cells = {line.split("\t")[col] for line in lines[1:] if line}
+                self.assertEqual(cells, {written})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -183,7 +183,8 @@ SHEET_TYPE_AMPLICON = "amplicon"
 # EMP V4 forward primer (515F). Its presence marks the EMP 515f-barcoded protocol,
 # whose Golay set is the reverse-complemented "515rcbc" set, so the demux treats
 # the barcodes as reverse-complemented. Read at ingest to infer and store
-# amplicon_run.barcodes_are_rc (see db._barcodes_are_rc_for_primer).
+# amplicon_run.barcodes_are_rc when the sheet has no BarcodesAreRC column (see
+# db._barcodes_are_rc_for_primer).
 EMP_515F_PRIMER = "GTGYCAGCMGCCGCGGTAA"
 
 # The platform-specific per-sample kinds, one per ``<kind>_sample`` table.
@@ -245,6 +246,7 @@ CONTEXT_TYPE_MAP = {
 # `check_function` field of legacy_samplesheet_optional_columns rows.
 CHECK_CONTAINS_REPLICATES = "check_contains_replicates"
 CHECK_CONTAINS_KATHAROSEQ = "check_contains_katharoseq"
+CHECK_STATES_BARCODES_ARE_RC = "check_states_barcodes_are_rc"
 CHECK_HAS_SEQUENCED_GDNA_MASS = "check_has_sequenced_gdna_mass"
 CHECK_HAS_EXTRACTED_SAMPLE_MASS = "check_has_extracted_sample_mass"
 CHECK_HAS_EXTRACTED_SAMPLE_VOLUME = "check_has_extracted_sample_volume"

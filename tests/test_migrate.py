@@ -9,10 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from run_preflight.constants import IN_MEMORY_PATH
+from run_preflight.constants import CHECK_STATES_BARCODES_ARE_RC, IN_MEMORY_PATH
 from run_preflight.db import create_db
 from run_preflight.file_io import load_db_file
 from run_preflight.legacy.api import load_file
+from run_preflight.legacy.reconstruct import _CHECK_FUNCTIONS
 from run_preflight.migrate import (
     _PATCHES_DIR,
     _discover_patches,
@@ -36,6 +37,9 @@ _IDENTITY_CHECK_PATCH_NUM = 4
 
 # Seeded-row key naming each identity table's row
 _SEEDED_ROW_KEYS = {"project": "project_idx", "input_sample": "ins_idx"}
+
+# Patch adding amplicon_run.barcodes_are_rc_stated
+_BARCODES_ARE_RC_STATED_PATCH_NUM = 5
 _IDENTITY_CASES = [
     (table, pk_col, _SEEDED_ROW_KEYS[table], column)
     for (table, pk_col), columns in _helpers.IDENTITY_COLUMNS.items()
@@ -616,3 +620,28 @@ class TestTableRebuildPatches:
             padded_idxs[:20],
             True,
         )
+
+
+class TestBarcodesAreRcStatedPatch:
+    @pytest.mark.parametrize("barcodes_are_rc", [True, False])
+    def test_apply_patches_marks_stored_amplicon_runs_inferred(
+        self, tmp_path, barcodes_are_rc
+    ):
+        """An amplicon_run stored before the patch keeps its orientation, is
+        marked as inferred, and so reconstruction leaves BarcodesAreRC out."""
+        conn, _keys = _build_populated_db_before_patch(
+            tmp_path, _BARCODES_ARE_RC_STATED_PATCH_NUM
+        )
+        run_idx = _fetch_scalar(conn, "SELECT run_idx FROM processing_run")
+        _helpers.seed_amplicon_run(conn, run_idx, barcodes_are_rc=barcodes_are_rc)
+        conn.commit()
+        apply_patches(conn)
+        row = _fetch_all(
+            conn,
+            "SELECT barcodes_are_rc, barcodes_are_rc_stated FROM amplicon_run",
+        )
+        writes_column = _CHECK_FUNCTIONS[CHECK_STATES_BARCODES_ARE_RC](
+            conn.cursor(), run_idx
+        )
+        conn.close()
+        assert (row, writes_column) == ([(int(barcodes_are_rc), 0)], False)
