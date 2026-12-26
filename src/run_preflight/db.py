@@ -2148,7 +2148,7 @@ def _barcodes_are_rc_stated(data_rows: list[dict]) -> bool | None:
     if COL_BARCODES_ARE_RC not in data_rows[0]:
         return None
     spelled = {row[COL_BARCODES_ARE_RC] for row in data_rows}
-    values = {v.strip().lower() for v in spelled}
+    values = {v.lower() for v in spelled}
     if not values <= {"true", "false"}:
         raise ValueError(
             f"{COL_BARCODES_ARE_RC} must be True or False on every row; "

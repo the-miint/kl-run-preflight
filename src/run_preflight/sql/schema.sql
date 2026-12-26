@@ -779,14 +779,15 @@ CREATE TABLE amplicon_run (
     target_subfragment  TEXT NOT NULL,
     pcr_primers         TEXT NOT NULL,
     sequencing_meth     TEXT NOT NULL,
+    barcodes_are_rc     BOOLEAN NOT NULL,
     -- whether the Golay barcodes are stored reverse-complemented: the sheet's
     -- BarcodesAreRC column when it has one, otherwise inferred from the primer
-    -- at ingest (see _barcodes_are_rc_for_primer); mirrors
-    -- illumina_run.barcodes_are_rc.
-    barcodes_are_rc     BOOLEAN NOT NULL,
+    -- at ingest by db._barcodes_are_rc_for_primer. run_amplicon_sample reads
+    -- this value; illumina_run.barcodes_are_rc on an amplicon run is not set
+    -- from the sheet and is not read for it.
+    barcodes_are_rc_stated BOOLEAN NOT NULL DEFAULT 0
     -- whether barcodes_are_rc came from the sheet's BarcodesAreRC column, so
     -- reconstruction writes the column back only for a sheet that had it
-    barcodes_are_rc_stated BOOLEAN NOT NULL DEFAULT 0
 );
 
 -- ============================================================

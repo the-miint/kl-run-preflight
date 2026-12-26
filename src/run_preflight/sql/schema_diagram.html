@@ -696,16 +696,17 @@ var SCHEMA = {
         },
         {
           "name": "sequencing_meth",
-          "type": "TEXT",
-          "note": "whether the Golay barcodes are stored reverse-complemented: the sheet's BarcodesAreRC column when it has one, otherwise inferred from the primer at ingest (see _barcodes_are_rc_for_primer"
+          "type": "TEXT"
         },
         {
           "name": "barcodes_are_rc",
-          "type": "BOOLEAN"
+          "type": "BOOLEAN",
+          "note": "whether the Golay barcodes are stored reverse-complemented: the sheet's BarcodesAreRC column when it has one, otherwise inferred from the primer at ingest by db._barcodes_are_rc_for_primer. run_amplicon_sample reads this value; illumina_run.barcodes_are_rc on an amplicon run is not set from the sheet and is not read for it."
         },
         {
           "name": "barcodes_are_rc_stated",
-          "type": "BOOLEAN"
+          "type": "BOOLEAN",
+          "note": "whether barcodes_are_rc came from the sheet's BarcodesAreRC column, so reconstruction writes the column back only for a sheet that had it"
         }
       ]
     },

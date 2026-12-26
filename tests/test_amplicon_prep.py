@@ -281,11 +281,11 @@ class TestAmpliconBarcodesAreRcColumn(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _sheet(self, primer: str, values=None) -> Path:
-        """good_amplicon_v2.txt with every row's primer set to *primer* and,
-        when *values* is given, a BarcodesAreRC column holding values[i] on row
-        i (the last value repeated for the remaining rows)."""
-        lines = (DATA_DIR / "good_amplicon_v2.txt").read_text().splitlines()
+    def _sheet(self, primer: str, values=None, fixture="good_amplicon_v2.txt") -> Path:
+        """*fixture* with every row's primer set to *primer* and, when *values*
+        is given, a BarcodesAreRC column holding values[i] on row i (the last
+        value repeated for the remaining rows)."""
+        lines = (DATA_DIR / fixture).read_text().splitlines()
         header = lines[0].split("\t")
         col = header.index("primer")
         out = [lines[0] + ("\tBarcodesAreRC" if values is not None else "")]
@@ -344,6 +344,33 @@ class TestAmpliconBarcodesAreRcColumn(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             load_legacy_csv(str(path))
         self.assertIn("same on every row", str(ctx.exception))
+
+    def test_every_layout_takes_the_column(self):
+        # The column is registered on all three layouts, after the katharoseq
+        # group where a sheet carries it; each loads as its own format and
+        # round-trips with the column.
+        for fixture, fmt in (
+            ("good_amplicon_v1.txt", 15),
+            ("good_amplicon_v1_katharoseq.txt", 15),
+            ("good_amplicon_v2.txt", 16),
+            ("good_amplicon_v2_katharoseq.txt", 16),
+            ("good_amplicon_v3.txt", 17),
+        ):
+            with self.subTest(fixture=fixture):
+                path = self._sheet(ORIGINAL_515F, ["False"], fixture)
+                out = self.tmp_dir / "out.txt"
+                conn = load_legacy_csv(str(path))
+                try:
+                    got = conn.execute(
+                        "SELECT pr.legacy_format_idx, ar.barcodes_are_rc, "
+                        "ar.barcodes_are_rc_stated FROM processing_run pr "
+                        "JOIN amplicon_run ar ON ar.run_idx = pr.run_idx"
+                    ).fetchall()
+                    save_legacy_csv(conn, str(out))
+                finally:
+                    conn.close()
+                self.assertEqual(got, [(fmt, 0, 1)])
+                self.assertEqual(_content(path), _content(out))
 
     def test_stated_column_roundtrips_and_absent_column_stays_absent(self):
         for values in (["True"], ["False"], None):

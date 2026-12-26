@@ -17,7 +17,8 @@ until the first release is tagged.
 
 - **An amplicon prep template can state its barcode orientation**: an
   optional `BarcodesAreRC` column (True or False, any case, the same on every
-  row) on the three amplicon layouts sets `amplicon_run.barcodes_are_rc`, so a
+  row; written back as `True` or `False`) on the three amplicon layouts sets
+  `amplicon_run.barcodes_are_rc`, so a
   sheet whose primer is not the EMP 515f spelling loads with the primer as
   written. Without the column the orientation is still inferred from the
   primer, and an unrecognised primer is still refused; its error now names the
