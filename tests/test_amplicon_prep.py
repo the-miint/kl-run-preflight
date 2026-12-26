@@ -385,6 +385,21 @@ class TestAmpliconBarcodesAreRcColumn(unittest.TestCase):
                     conn.close()
                 self.assertEqual(_content(path), _content(out))
 
+    def test_stated_value_is_written_back_as_true_or_false(self):
+        for spelled, written in (("FALSE", "False"), ("true", "True")):
+            with self.subTest(spelled=spelled):
+                path = self._sheet(ORIGINAL_515F, [spelled])
+                out = self.tmp_dir / "out.txt"
+                conn = load_legacy_csv(str(path))
+                try:
+                    save_legacy_csv(conn, str(out))
+                finally:
+                    conn.close()
+                lines = out.read_text().splitlines()
+                col = lines[0].split("\t").index("BarcodesAreRC")
+                cells = {line.split("\t")[col] for line in lines[1:] if line}
+                self.assertEqual(cells, {written})
+
 
 if __name__ == "__main__":
     unittest.main()
